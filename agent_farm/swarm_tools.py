@@ -34,6 +34,7 @@ from .reliability import (
     run_parallel,
     validate_parallel_items,
     validate_parallel_payload,
+    validate_task_items,
 )
 
 
@@ -768,7 +769,7 @@ async def tool_swarm(tasks: str, colony_type: str = "auto", deep: bool = False, 
     except (json.JSONDecodeError, TypeError):
         task_list = [{"prompt": tasks}]
 
-    items_error = validate_parallel_items(task_list, "tasks")
+    items_error = validate_task_items(task_list, "tasks")
     if items_error:
         return {"error": items_error}
 

@@ -97,6 +97,57 @@ def validate_parallel_items(
     return None
 
 
+# Task fields the swarm paths read as strings. A non-string value
+# (a number, a nested object) crashes downstream code that calls
+# .lower() / len() / slicing on it, so it is rejected up front.
+_TASK_STRING_FIELDS = ("prompt", "context", "content", "path")
+
+
+def validate_task_items(
+    items: Any, name: str = "tasks"
+) -> Optional[str]:
+    """Validate a parsed task list. Return an error string or None.
+
+    Shape checks (list, non-empty, size cap) come from
+    validate_parallel_items. On top of that, every element must be
+    an object: a list like ["hello"] used to pass validation and
+    then crash with AttributeError when the swarm called
+    task.get("prompt") -- after a colony had already been spawned,
+    leaving it orphaned in the registry (audit M6/M7). The string
+    fields the swarm reads must be strings when present.
+    """
+    items_error = validate_parallel_items(items, name)
+    if items_error:
+        return items_error
+    for index, item in enumerate(items):
+        if not isinstance(item, dict):
+            return (
+                f"{name}[{index}] must be an object with a string "
+                f"'prompt', got {type(item).__name__}"
+            )
+        for field_name in _TASK_STRING_FIELDS:
+            if field_name in item and not isinstance(item[field_name], str):
+                return (
+                    f"{name}[{index}].{field_name} must be a string, "
+                    f"got {type(item[field_name]).__name__}"
+                )
+        # An empty object (or a blank prompt) is not a task: the
+        # swarm would burn a model call on an empty prompt and
+        # return a meaningless result (Sourcery PR #35 review).
+        # A complete path+content pair is a real task without a
+        # prompt: tool_swarm direct-writes those.
+        has_prompt = bool(item.get("prompt", "").strip())
+        has_write_pair = bool(
+            item.get("path", "").strip() and item.get("content", "")
+        )
+        if not has_prompt and not has_write_pair:
+            return (
+                f"{name}[{index}] must have a non-empty 'prompt' "
+                f"or a 'path' and 'content' pair"
+            )
+    return None
+
+
 def run_parallel(
     callables: List[Callable[[], Any]],
     max_workers: int,
