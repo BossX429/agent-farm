@@ -1,5 +1,5 @@
-"""Single FastMCP instance, so tool modules can register without cycles."""
+"""Single MCPServer instance, so tool modules can register without cycles."""
 
-from mcp.server.fastmcp import FastMCP
+from mcp.server.mcpserver import MCPServer
 
-mcp = FastMCP("agent-farm")
+mcp = MCPServer("agent-farm")
