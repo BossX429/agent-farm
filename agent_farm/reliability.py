@@ -632,7 +632,14 @@ def validate_analyses(planned_count: int, analyses) -> Dict[str, Any]:
     for idx, item in enumerate(analyses):
         text = item.get("analysis", "") if isinstance(item, dict) else ""
         if (isinstance(item, dict) and item.get("perspective") == "Error") or (
-            isinstance(text, str) and text.strip() and _is_failed_fragment(text)
+            isinstance(text, str)
+            and text.strip()
+            and _is_failed_fragment(text)
+            # Worker failures are short one-line markers ("Error:
+            # timed out"); a longer analysis that merely starts by
+            # discussing errors is real content, not a failure.
+            and "\n" not in text.strip()
+            and len(text.strip()) < 200
         ):
             # A worker error string ("Error: timed out") keeps its
             # perspective name, so the placeholder check alone let

@@ -80,6 +80,20 @@ def test_validate_analyses_error_strings_are_failed():
     assert result["perspectives_failed"] == 2
 
 
+def test_validate_analyses_long_error_discussion_is_content():
+    # Sourcery PR #36: a real analysis that starts by discussing
+    # errors is content, not a worker failure marker.
+    long_text = (
+        "Error: handling in this module is inconsistent.\n"
+        "Several call sites swallow exceptions without logging, "
+        "which makes failures hard to trace in production use."
+    )
+    result = validate_analyses(1, [
+        {"perspective": "Quality", "analysis": long_text},
+    ])
+    assert result["validated"] is True
+
+
 def test_metrics_record_and_average():
     reset_metrics()
     record_tool_run("chunked_write", 2.0, True, items=5, failed_items=0, validation_status="validated")
