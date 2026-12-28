@@ -33,14 +33,16 @@ from typing import Dict, List, Any, Callable, Optional
 from .action_log import log_action, redact_url
 from dataclasses import dataclass
 
-# Role-specific tool permissions
-# All roles get core system tools to ensure they can answer system questions
+# Role-specific tool permissions. exec_cmd runs arbitrary
+# binaries and bypasses the read/write/SSRF guards, so only
+# worker and guardian get it (Kyle, 2026-12-28); scout,
+# memory, and learner use the native tools instead.
 ROLE_TOOLS = {
-    "scout": ["read_file", "list_dir", "file_exists", "system_status", "process_list", "disk_usage", "check_service", "exec_cmd", "search_code"],
+    "scout": ["read_file", "list_dir", "file_exists", "system_status", "process_list", "disk_usage", "check_service", "search_code"],
     "worker": ["read_file", "write_file", "list_dir", "exec_cmd", "search_code", "http_get", "http_post", "system_status", "disk_usage", "check_service"],
-    "memory": ["read_file", "kmkb_search", "kmkb_ask", "list_dir", "system_status", "process_list", "disk_usage", "check_service", "exec_cmd", "search_code"],
+    "memory": ["read_file", "kmkb_search", "kmkb_ask", "list_dir", "system_status", "process_list", "disk_usage", "check_service", "search_code"],
     "guardian": ["system_status", "process_list", "disk_usage", "check_service", "read_file", "list_dir", "exec_cmd", "search_code"],
-    "learner": ["read_file", "analyze_code", "list_dir", "kmkb_search", "system_status", "process_list", "disk_usage", "check_service", "exec_cmd", "search_code"],
+    "learner": ["read_file", "analyze_code", "list_dir", "kmkb_search", "system_status", "process_list", "disk_usage", "check_service", "search_code"],
 }
 
 # Safety limits

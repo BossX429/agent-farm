@@ -65,8 +65,38 @@ def test_api_swarm_mutating_allowed_with_opt_in(monkeypatch):
         return {"url": url, "status": 200, "body": "ok"}
 
     monkeypatch.setattr(tools_module, "_http_request", fake_http)
+    monkeypatch.setenv("AGENT_FARM_ALLOW_MUTATING", "1")
+    monkeypatch.delenv("AGENT_FARM_PRODUCTION", raising=False)
     result = run(api_swarm(json.dumps([
         {"url": "https://example.com/data", "method": "POST", "body": "{}"},
     ]), allow_mutating=True))
     assert result["results"][0]["status"] == "success"
     assert calls == [("POST", "https://example.com/data")]
+
+
+def test_api_swarm_mutating_needs_env_gate(monkeypatch):
+    # Kyle 2026-12-28: allow_mutating=True alone is not enough;
+    # the server environment must also opt in.
+    monkeypatch.delenv("AGENT_FARM_ALLOW_MUTATING", raising=False)
+    result = run(api_swarm(json.dumps([
+        {"url": "https://example.com/data", "method": "POST", "body": "{}"},
+    ]), allow_mutating=True))
+    assert result["results"][0]["status"] == "blocked"
+    assert "AGENT_FARM_ALLOW_MUTATING" in result["results"][0]["error"]
+
+
+def test_api_swarm_production_ignores_env_gate(monkeypatch):
+    monkeypatch.setenv("AGENT_FARM_ALLOW_MUTATING", "1")
+    monkeypatch.setenv("AGENT_FARM_PRODUCTION", "1")
+    result = run(api_swarm(json.dumps([
+        {"url": "https://example.com/data", "method": "POST", "body": "{}"},
+    ]), allow_mutating=True))
+    assert result["results"][0]["status"] == "blocked"
+
+
+def test_exec_cmd_role_gated():
+    from agent_farm.tools import ROLE_TOOLS
+    assert "exec_cmd" in ROLE_TOOLS["worker"]
+    assert "exec_cmd" in ROLE_TOOLS["guardian"]
+    for role in ("scout", "memory", "learner"):
+        assert "exec_cmd" not in ROLE_TOOLS[role]
