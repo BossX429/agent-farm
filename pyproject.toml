@@ -10,7 +10,7 @@ dependencies = [
 ]
 
 [build-system]
-requires = ["hatchling>=1.25,<2"]
+requires = ["hatchling>=1.33.0,<2"]
 build-backend = "hatchling.build"
 
 [project.scripts]
