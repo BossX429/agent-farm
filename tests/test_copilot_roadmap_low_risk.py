@@ -69,6 +69,17 @@ def test_validate_analyses_error_placeholder():
     assert result["perspectives_failed"] == 1
 
 
+def test_validate_analyses_error_strings_are_failed():
+    # A worker error string keeps its perspective name; an
+    # all-error run used to validate.
+    result = validate_analyses(2, [
+        {"perspective": "Structure", "analysis": "Error: timed out"},
+        {"perspective": "Security", "analysis": "Error: connection refused"},
+    ])
+    assert result["validated"] is False
+    assert result["perspectives_failed"] == 2
+
+
 def test_metrics_record_and_average():
     reset_metrics()
     record_tool_run("chunked_write", 2.0, True, items=5, failed_items=0, validation_status="validated")

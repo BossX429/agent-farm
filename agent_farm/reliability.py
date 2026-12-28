@@ -519,6 +519,11 @@ def validate_python_code(content: str) -> Dict[str, Any]:
             seen.add(node.name)
     for name in sorted(duplicates):
         errors.append(f"Duplicate function name: {name}")
+    if not function_names:
+        # chunked_code_gen promises functions; a file with none
+        # (workers returned only comments or assignments) is a
+        # failed generation, not a validated module.
+        errors.append("No top-level functions found")
     if _GENERATION_FAILED_RE.search(content):
         errors.append("One or more functions failed to generate")
     if _has_bare_error_fragment(content):
@@ -626,7 +631,12 @@ def validate_analyses(planned_count: int, analyses) -> Dict[str, Any]:
     failed = 0
     for idx, item in enumerate(analyses):
         text = item.get("analysis", "") if isinstance(item, dict) else ""
-        if item.get("perspective") == "Error" if isinstance(item, dict) else False:
+        if (isinstance(item, dict) and item.get("perspective") == "Error") or (
+            isinstance(text, str) and text.strip() and _is_failed_fragment(text)
+        ):
+            # A worker error string ("Error: timed out") keeps its
+            # perspective name, so the placeholder check alone let
+            # an all-error run validate.
             failed += 1
             errors.append(f"Perspective {idx + 1} analysis failed")
         elif not isinstance(text, str) or not text.strip():
