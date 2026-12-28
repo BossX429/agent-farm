@@ -338,6 +338,36 @@ def test_url_rejected_schemes_and_hosts(monkeypatch):
     assert tools.is_url_public("https://169.254.169.254/latest/meta-data/") is False
 
 
+def test_url_rejected_cgnat_tailscale_range(monkeypatch):
+    # 100.64.0.0/10 is shared address space (CGNAT); Tailscale assigns
+    # tailnet addresses from it. Python calls these neither private
+    # nor global, so an is_private check let them through.
+    # Clear the local-testing escape hatches: with either one set in
+    # the environment, the bypass is intentional and this test would
+    # fail for the wrong reason (Sourcery PR #34 review).
+    monkeypatch.delenv("AGENT_FARM_ALLOW_PRIVATE_HTTP", raising=False)
+    monkeypatch.delenv("AGENT_FARM_ALLOWED_HTTP_HOSTS", raising=False)
+    for ip in ("100.64.0.1", "100.100.1.1", "100.127.255.254"):
+        assert tools.is_url_public(f"http://{ip}/admin") is False, ip
+    # A hostname resolving into the range is rejected too, including
+    # a mixed answer whose first address is public.
+    def fake_cgnat(host, port, *args, **kwargs):
+        return [(socket.AF_INET, socket.SOCK_STREAM, 6, "",
+                 ("100.100.1.1", 0))]
+    monkeypatch.setattr(socket, "getaddrinfo", fake_cgnat)
+    assert tools.is_url_public("https://example.com/data") is False
+    def fake_mixed(host, port, *args, **kwargs):
+        return [(socket.AF_INET, socket.SOCK_STREAM, 6, "",
+                 ("93.184.216.34", 0)),
+                (socket.AF_INET, socket.SOCK_STREAM, 6, "",
+                 ("100.100.1.1", 0))]
+    monkeypatch.setattr(socket, "getaddrinfo", fake_mixed)
+    assert tools.is_url_public("https://example.com/data") is False
+    # Just outside the range is ordinary public space and stays allowed.
+    assert tools.is_url_public("http://100.128.0.1/data") is True
+    assert tools.is_url_public("http://100.63.255.254/data") is True
+
+
 def test_http_get_blocks_private(monkeypatch):
     monkeypatch.setattr(socket, "getaddrinfo", _fake_getaddrinfo(public=False))
     result = tools.tool_http_get("https://example.com/data")
