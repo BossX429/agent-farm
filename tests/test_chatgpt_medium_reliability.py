@@ -333,6 +333,110 @@ def test_chunked_code_gen_non_python_is_not_claimed_validated(monkeypatch, tmp_p
     assert result["validation"]["validated"] is False
 
 
+def test_chunked_code_gen_planner_failure_is_not_validated(monkeypatch, tmp_path):
+    # Audit M9: planner error padded helper_N filler and still
+    # stamped "validated".
+    import agent_farm.agent as agent_mod
+    monkeypatch.setattr(agent_mod, "query_ollama_structured",
+                        lambda *a, **k: {"error": "planner down"})
+    bodies = iter(["def helper_0():\n    return 1\n",
+                   "def helper_1():\n    return 2\n"])
+    monkeypatch.setattr(agent_mod, "query_ollama_sync",
+                        lambda model, prompt: next(bodies))
+    out = tmp_path / "out.py"
+    result = run(chunked_code_gen(str(out), "two helpers", "python", 2))
+    assert result["status"] == "written_not_validated"
+    assert any("Planner failed" in e for e in result["validation"]["errors"])
+
+
+def test_chunked_code_gen_spec_cannot_break_out_of_header(monkeypatch, tmp_path):
+    # A spec with a triple quote used to close the header docstring
+    # and inject live code that still stamped "validated".
+    _mock_code_gen(monkeypatch, [
+        "def func_0():\n    return 1\n",
+        "def func_1():\n    return 2\n",
+    ])
+    out = tmp_path / "out.py"
+    spec = 'x"""\nimport os\nos.system("echo PWNED")\n"""'
+    result = run(chunked_code_gen(str(out), spec, "python", 2))
+    body = out.read_text()
+    assert not any(line.startswith("os.system") for line in body.splitlines())
+    assert result["status"] == "validated"
+
+
+def test_chunked_code_gen_zero_functions_is_not_validated(monkeypatch, tmp_path):
+    _mock_code_gen(monkeypatch, ["# nothing here\n", "# still nothing\n"])
+    out = tmp_path / "out.py"
+    result = run(chunked_code_gen(str(out), "two helpers", "python", 2))
+    assert result["status"] == "written_not_validated"
+    assert "No top-level functions found" in result["validation"]["errors"]
+
+
+def test_chunked_code_gen_partial_module_is_not_validated(monkeypatch, tmp_path):
+    # Sourcery PR #36: one worker returning only comments left a
+    # partial module that still validated.
+    _mock_code_gen(monkeypatch, [
+        "def func_0():\n    return 1\n",
+        "# nothing here\n",
+    ])
+    out = tmp_path / "out.py"
+    result = run(chunked_code_gen(str(out), "two helpers", "python", 2))
+    assert result["status"] == "written_not_validated"
+    assert any("Expected 2 functions, got 1" in e
+               for e in result["validation"]["errors"])
+
+
+def test_chunked_code_gen_invalid_extra_plan_entry_is_discarded(monkeypatch, tmp_path):
+    # Sourcery PR #36: an invalid extra planner entry past the
+    # requested count must not throw away a usable plan.
+    import agent_farm.agent as agent_mod
+    monkeypatch.setattr(agent_mod, "query_ollama_structured", lambda *a, **k: {
+        "sections": [
+            {"title": "func_0", "description": "first"},
+            {"title": "func_1", "description": "second"},
+            {"title": "", "description": ""},
+        ]})
+    bodies = iter(["def func_0():\n    return 1\n",
+                   "def func_1():\n    return 2\n"])
+    monkeypatch.setattr(agent_mod, "query_ollama_sync",
+                        lambda model, prompt: next(bodies))
+    out = tmp_path / "out.py"
+    result = run(chunked_code_gen(str(out), "two helpers", "python", 2))
+    assert result["status"] == "validated"
+
+
+def test_chunked_code_gen_empty_description_plan_is_not_validated(monkeypatch, tmp_path):
+    import agent_farm.agent as agent_mod
+    monkeypatch.setattr(agent_mod, "query_ollama_structured", lambda *a, **k: {
+        "sections": [
+            {"title": "func_0", "description": ""},
+            {"title": "func_1", "description": "  "},
+        ]})
+    bodies = iter(["def helper_0():\n    return 1\n",
+                   "def helper_1():\n    return 2\n"])
+    monkeypatch.setattr(agent_mod, "query_ollama_sync",
+                        lambda model, prompt: next(bodies))
+    out = tmp_path / "out.py"
+    result = run(chunked_code_gen(str(out), "two helpers", "python", 2))
+    assert result["status"] == "written_not_validated"
+
+
+def test_header_spec_escapes_html_and_backslashes(monkeypatch, tmp_path):
+    # Sourcery PR #36: active HTML in a spec stayed active in
+    # headers, and backslash sequences broke the Python docstring.
+    _mock_code_gen(monkeypatch, [
+        "def func_0():\n    return 1\n",
+        "def func_1():\n    return 2\n",
+    ])
+    out = tmp_path / "out.py"
+    spec = "<script>alert(1)</script> \\N{bad} trailing\\"
+    result = run(chunked_code_gen(str(out), spec, "python", 2))
+    body = out.read_text()
+    assert "<script>" not in body
+    assert "&lt;script&gt;" in body
+    assert result["status"] == "validated"
+
+
 # ---------- event loop stays responsive ----------
 
 def test_chunked_write_does_not_block_event_loop(monkeypatch, tmp_path):
@@ -343,9 +447,9 @@ def test_chunked_write_does_not_block_event_loop(monkeypatch, tmp_path):
         return [
             {"title": "A", "description": "first"},
             {"title": "B", "description": "second"},
-        ]
+        ], None
 
-    monkeypatch.setattr(chunked_mod, "plan_sections", slow_plan)
+    monkeypatch.setattr(chunked_mod, "_plan_sections_with_status", slow_plan)
     monkeypatch.setattr(
         chunked_mod, "_run_section_generation",
         lambda sections, spec, n: ["hello", "world"],
