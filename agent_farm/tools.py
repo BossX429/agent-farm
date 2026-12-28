@@ -627,8 +627,15 @@ def _allowed_http_hosts() -> set:
 
 
 def _is_non_public_ip(ip: "ipaddress._BaseAddress") -> bool:
-    return bool(ip.is_private or ip.is_loopback or ip.is_link_local
-                or ip.is_multicast or ip.is_reserved or ip.is_unspecified)
+    # Only globally routable addresses are public. Checking is_private
+    # alone missed the shared address space 100.64.0.0/10 (CGNAT),
+    # which is where Tailscale assigns tailnet addresses: Python
+    # reports those as neither private nor global, so an http_get to
+    # a tailnet service passed validation. is_global is False for
+    # private, loopback, link-local, multicast, reserved, unspecified,
+    # documentation, and shared/CGNAT ranges alike, so it covers the
+    # old explicit list and any special range added later.
+    return not ip.is_global
 
 
 def _validate_url(url: str) -> Optional[Dict]:
