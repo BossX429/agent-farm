@@ -319,7 +319,9 @@ def test_oversized_http_body_is_truncated(chain_server, monkeypatch):
     assert len(result["body"]) <= tools.MAX_OUTPUT
 
 
-def test_api_swarm_mutating_opt_in_is_logged(log_path):
+def test_api_swarm_mutating_opt_in_is_logged(log_path, monkeypatch):
+    monkeypatch.setenv("AGENT_FARM_ALLOW_MUTATING", "1")
+    monkeypatch.delenv("AGENT_FARM_PRODUCTION", raising=False)
     from agent_farm.server import api_swarm
 
     async def run():

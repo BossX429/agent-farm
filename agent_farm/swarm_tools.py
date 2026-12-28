@@ -522,10 +522,11 @@ async def api_swarm(requests: str, allow_mutating: bool = False) -> dict:
     allow_mutating: False by default. When False, only GET requests
     run; POST, PUT, and DELETE are blocked before any network call,
     because SSRF checks alone do not stop a model from making a
-    destructive call to a public service. Pass allow_mutating=True
-    explicitly when a mutating call is intended. This is a per-call
-    opt-in, not a server-wide setting, so a single call cannot
-    silently enable mutating requests for later calls.
+    destructive call to a public service. Mutating calls need BOTH
+    allow_mutating=True on the call AND AGENT_FARM_ALLOW_MUTATING=1
+    in the server environment (Kyle, 2026-12-28): the caller alone
+    cannot enable mutation. AGENT_FARM_PRODUCTION=1 ignores the
+    env gate, mirroring the private-HTTP escape hatches.
 
     This previously called httpx directly with no URL validation,
     bypassing the SSRF guard in tools.http_get/http_post. It now
@@ -552,19 +553,26 @@ async def api_swarm(requests: str, allow_mutating: bool = False) -> dict:
         if not isinstance(req, dict) or not isinstance(req.get("url"), str):
             return {"error": "Each request must be an object with a string 'url'"}
 
+    env_allows_mutating = (
+        os.environ.get("AGENT_FARM_ALLOW_MUTATING") == "1"
+        and os.environ.get("AGENT_FARM_PRODUCTION") != "1"
+    )
+    mutating_enabled = bool(allow_mutating) and env_allows_mutating
+
     def execute_request(req: dict) -> dict:
         url = req.get("url", "")
         method = req.get("method", "GET").upper()
         headers = req.get("headers", {}) or {}
         body = req.get("body") or ""
-        if method in ("POST", "PUT", "DELETE") and not allow_mutating:
+        if method in ("POST", "PUT", "DELETE") and not mutating_enabled:
             log_action("api_mutating_blocked", "blocked",
                        f"mutating method blocked: {method} to {redact_url(url)}")
             return {
                 "url": url,
                 "method": method,
                 "error": "Mutating HTTP method blocked: api_swarm is GET-only by default. "
-                         "Pass allow_mutating=true to api_swarm to enable POST/PUT/DELETE.",
+                         "Mutating calls need allow_mutating=true AND "
+                         "AGENT_FARM_ALLOW_MUTATING=1 in the server environment.",
                 "status": "blocked",
             }
         if method in ("POST", "PUT", "DELETE"):
@@ -930,7 +938,7 @@ async def recon_swarm(target_path: str, deep: bool = False, synthesize: bool = T
     
     colony_id = _unique_id("recon")
     
-    # All scouts with exec_cmd for recon (they have it now)
+    # Scouts recon with native tools; exec_cmd is worker/guardian only
     bugs = [
         create_bug(colony_id, "scout"),
         create_bug(colony_id, "scout"),

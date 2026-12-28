@@ -47,12 +47,10 @@ The guards in place today, in one place:
   or safe pipelines (stages joined by a single `|`, max 5 stages)
   run. Chaining, redirection, substitution, and backgrounding are
   rejected. A command blocklist remains only as defence-in-depth.
-- **api_swarm**: GET-only by default. POST/PUT/DELETE need an
-  explicit per-call `allow_mutating=True`; there is no server-wide
-  flag that silently enables mutation for later calls. Making
-  mutation structurally impossible would break this tool's intended
-  purpose (calling APIs), so the safe default + per-call opt-in +
-  action logging is the design instead.
+- **api_swarm**: GET-only by default. POST/PUT/DELETE need BOTH
+  per-call `allow_mutating=True` AND `AGENT_FARM_ALLOW_MUTATING=1`
+  in the server environment; `AGENT_FARM_PRODUCTION=1` ignores the
+  env gate. The caller alone cannot enable mutation.
 - **Parallel work**: at most 32 items per request, 100,000-character
   payloads, 50,000-character aggregate output, per-task timeouts,
   and at most 4 simultaneous model calls.
@@ -230,11 +228,11 @@ not a separate model.
 
 | Role | Tools |
 |------|-------|
-| Scout | read_file, list_dir, file_exists, system_status, process_list, disk_usage, check_service, exec_cmd |
+| Scout | read_file, list_dir, file_exists, system_status, process_list, disk_usage, check_service |
 | Worker | read_file, write_file, list_dir, exec_cmd, http_get, http_post, system_status, disk_usage, check_service |
-| Memory | read_file, kmkb_search, kmkb_ask, list_dir, system_status, process_list, disk_usage, check_service, exec_cmd |
+| Memory | read_file, kmkb_search, kmkb_ask, list_dir, system_status, process_list, disk_usage, check_service |
 | Guardian | system_status, process_list, disk_usage, check_service, read_file, list_dir, exec_cmd |
-| Learner | read_file, analyze_code, list_dir, kmkb_search, system_status, process_list, disk_usage, check_service, exec_cmd |
+| Learner | read_file, analyze_code, list_dir, kmkb_search, system_status, process_list, disk_usage, check_service |
 
 ## Structured Output Details
 
