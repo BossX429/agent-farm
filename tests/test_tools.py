@@ -342,6 +342,11 @@ def test_url_rejected_cgnat_tailscale_range(monkeypatch):
     # 100.64.0.0/10 is shared address space (CGNAT); Tailscale assigns
     # tailnet addresses from it. Python calls these neither private
     # nor global, so an is_private check let them through.
+    # Clear the local-testing escape hatches: with either one set in
+    # the environment, the bypass is intentional and this test would
+    # fail for the wrong reason (Sourcery PR #34 review).
+    monkeypatch.delenv("AGENT_FARM_ALLOW_PRIVATE_HTTP", raising=False)
+    monkeypatch.delenv("AGENT_FARM_ALLOWED_HTTP_HOSTS", raising=False)
     for ip in ("100.64.0.1", "100.100.1.1", "100.127.255.254"):
         assert tools.is_url_public(f"http://{ip}/admin") is False, ip
     # A hostname resolving into the range is rejected too, including
