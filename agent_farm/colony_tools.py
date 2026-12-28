@@ -1,14 +1,12 @@
 """MCP tools that manage colonies."""
 
 import os
-import uuid
 import json
 import httpx
 import asyncio
 from datetime import datetime
-from typing import Optional, Dict, List, Any
+from typing import Dict, List, Any
 from dataclasses import dataclass, field
-from concurrent.futures import ThreadPoolExecutor, as_completed
 from . import probes
 from .mcp_app import mcp
 from .metrics import track_tool_run
@@ -22,9 +20,7 @@ from .state import MODEL_TIERS, OLLAMA_URL, colonies, stats
 from .colony import (
     spawn_colony_internal,
     execute_parallel_swarm,
-    entangle_colony,
 )
-from .ollama import query_ollama, sync_query_ollama, sync_query_raw, synthesize_swarm_results
 from .reliability import validate_parallel_payload, validate_task_items
 
 
@@ -139,25 +135,31 @@ async def _run_tasks_by_type(colony, task_list: List[Dict[str, Any]], colony_typ
     """
     from .agent import run_tool_swarm
 
+    # Results stay in input order: each group carries its
+    # original indices and writes back into those slots.
     tool_tasks = []
     plain_tasks = []
-    for task in task_list:
+    for index, task in enumerate(task_list):
         task_type = task_type_for_prompt(task.get("prompt", ""))
         if task_type in TOOL_TASK_TYPES:
-            tool_tasks.append(task)
+            tool_tasks.append((index, task))
         else:
-            plain_tasks.append(task)
+            plain_tasks.append((index, task))
 
-    results: List[Dict[str, Any]] = []
+    results: List[Dict[str, Any]] = [None] * len(task_list)
     if tool_tasks:
         tool_results = await asyncio.to_thread(
-            run_tool_swarm, tool_tasks, colony.bugs, False, colony_type
+            run_tool_swarm, [t for _, t in tool_tasks],
+            colony.bugs, False, colony_type
         )
-        results.extend(_normalize_tool_result(r) for r in tool_results)
+        for (index, _), result in zip(tool_tasks, tool_results):
+            results[index] = _normalize_tool_result(result)
     if plain_tasks:
-        results.extend(
-            await asyncio.to_thread(execute_parallel_swarm, plain_tasks, colony)
+        plain_results = await asyncio.to_thread(
+            execute_parallel_swarm, [t for _, t in plain_tasks], colony
         )
+        for (index, _), result in zip(plain_tasks, plain_results):
+            results[index] = result
     return results
 
 
@@ -328,7 +330,7 @@ async def quick_colony() -> dict:
             resp = await client.get(f"{OLLAMA_URL}/api/tags", timeout=5.0)
             if resp.status_code != 200:
                 issues.append("Ollama not responding")
-    except:
+    except Exception:
         issues.append("Ollama connection failed")
     
     return {

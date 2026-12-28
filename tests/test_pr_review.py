@@ -221,7 +221,7 @@ def test_review_branch_uses_git_exe_env(monkeypatch, tmp_path):
     assert result["files"] == []
     assert result["findings"] == []
     calls = record.read_text()
-    assert "diff main...HEAD" in calls
+    assert "diff --no-ext-diff --no-textconv main...HEAD" in calls
 
 
 def test_cross_check_keeps_judge_confirmed_finding():

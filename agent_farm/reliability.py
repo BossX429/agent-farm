@@ -38,6 +38,8 @@ import asyncio
 import ast
 import builtins
 import re
+import time
+import time
 import symtable
 from concurrent.futures import ThreadPoolExecutor, TimeoutError as FutureTimeoutError
 from typing import Any, Callable, Dict, List, Optional, Tuple
@@ -171,11 +173,21 @@ def run_parallel(
         return []
     workers = max(1, min(int(max_workers), MAX_PARALLEL_TASKS))
     results: List[Any] = [None] * len(callables)
-    with ThreadPoolExecutor(max_workers=workers) as executor:
+    # Deadline is measured from submit, not from when the loop
+    # reaches each future, and the pool is not joined on exit:
+    # a with-block shutdown(wait=True) used to make a 0.2s
+    # timeout return only after the slowest task finished (M4).
+    submitted = time.monotonic()
+    executor = ThreadPoolExecutor(max_workers=workers)
+    try:
         futures = [executor.submit(fn) for fn in callables]
         for idx, future in enumerate(futures):
             try:
-                results[idx] = future.result(timeout=timeout)
+                if timeout is None:
+                    results[idx] = future.result()
+                else:
+                    remaining = timeout - (time.monotonic() - submitted)
+                    results[idx] = future.result(timeout=max(0.0, remaining))
             except FutureTimeoutError:
                 try:
                     from .action_log import log_action
@@ -193,6 +205,8 @@ def run_parallel(
                 }
             except Exception as exc:  # noqa: BLE001 - per-task failure
                 results[idx] = {"error": str(exc), "status": "failed"}
+    finally:
+        executor.shutdown(wait=False, cancel_futures=True)
     return results
 
 

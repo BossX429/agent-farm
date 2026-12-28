@@ -78,8 +78,18 @@ def record_tool_run(
     """Record one completed tool run. Never raises on bad input."""
     try:
         elapsed = float(elapsed_seconds or 0.0)
-    except (TypeError, ValueError):
+        if elapsed != elapsed or elapsed in (float("inf"), float("-inf")):
+            elapsed = 0.0
+    except (TypeError, ValueError, OverflowError):
         elapsed = 0.0
+    try:
+        items = int(items or 0)
+    except (TypeError, ValueError, OverflowError):
+        items = 0
+    try:
+        failed_items = int(failed_items or 0)
+    except (TypeError, ValueError, OverflowError):
+        failed_items = 0
     with _LOCK:
         entry = _entry(tool)
         entry["calls"] += 1
@@ -88,8 +98,8 @@ def record_tool_run(
         else:
             entry["failures"] += 1
         entry["total_seconds"] += max(0.0, elapsed)
-        entry["items"] += max(0, int(items or 0))
-        entry["failed_items"] += max(0, int(failed_items or 0))
+        entry["items"] += max(0, items)
+        entry["failed_items"] += max(0, failed_items)
         if validation_status in entry["validations"]:
             entry["validations"][validation_status] += 1
 
@@ -146,7 +156,9 @@ def record_bug_run(
         if not bug_id:
             return
         elapsed = float(elapsed_seconds or 0.0)
-    except (TypeError, ValueError):
+        if elapsed != elapsed or elapsed in (float("inf"), float("-inf")):
+            elapsed = 0.0
+    except (TypeError, ValueError, OverflowError):
         return
     with _LOCK:
         entry = _bug_entry(str(bug_id), role, model)

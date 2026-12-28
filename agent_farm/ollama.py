@@ -1,15 +1,11 @@
 """Ollama query helpers, previously at the top of server.py."""
 
 import os
-import uuid
 import json
 import httpx
-import asyncio
 from contextlib import nullcontext
 from datetime import datetime
-from typing import Optional, Dict, List, Any
-from dataclasses import dataclass, field
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from typing import Dict, List, Optional
 from .state import MODEL_TIERS, OLLAMA_URL, GROUNDING
 from .reliability import MODEL_SEMAPHORE
 
@@ -18,7 +14,7 @@ def strip_think_blocks(text: str) -> str:
     """Remove Qwen3 <think>...</think> reasoning blocks.
 
     A qwen3 model emits its reasoning inside <think> tags. The
-    grounded paths suppress this with "/nothink", but the raw and
+    grounded paths suppress this with "/no_think", but the raw and
     synthesis paths do not use grounding, so callers would receive
     reasoning text in code, tests, reviews, or summaries. An
     unclosed block (model cut off mid-thought) is removed to the
@@ -178,7 +174,7 @@ SYNTHESIZED SUMMARY:"""
             if resp.status_code == 200:
                 response = resp.json().get("response", "Synthesis failed")
                 # Clean up common artifacts, including the <think>
-                # block a qwen3 model emits when no "/nothink" is set.
+                # block a qwen3 model emits when no "/no_think" is set.
                 response = strip_think_blocks(response)
                 if response.startswith("SYNTHESIZED SUMMARY:"):
                     response = response[20:].strip()

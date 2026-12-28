@@ -648,7 +648,7 @@ def test_structured_prompt_has_forward_slash_rule_and_examples(monkeypatch, tmp_
     monkeypatch.chdir(tmp_path)
     prompt = build_structured_prompt("scout", "list the Python files")
     assert "forward slashes" in prompt
-    assert "C:/Users/kyleh/agent-farm" in prompt
+    assert os.getcwd().replace("\\", "/") + "/agent_farm" in prompt
     assert "DO NOT USE to discover what files exist" in prompt
     assert "DO NOT USE to search inside files" in prompt
     assert 'do NOT answer "no results found"' in prompt
@@ -960,8 +960,12 @@ def test_resolve_list_dir_path_rewrites_root_to_subdir(monkeypatch, tmp_path):
     monkeypatch.chdir(tmp_path)
     task = "List the Python files in the agent_farm directory"
     root = str(tmp_path)
-    # Root, empty, and "." all mean the working dir: rewritten.
+    # Root, empty, and "." all mean the working dir: rewritten
+    # when the task names a subdirectory...
     assert agent_module._resolve_list_dir_path("list_dir", {"path": root}, task)["path"].replace("\\", "/").endswith("/agent_farm")
+    # ...but not when the task asks for the root itself (L1).
+    root_task = "List the root directory, not the agent_farm folder"
+    assert agent_module._resolve_list_dir_path("list_dir", {"path": root}, root_task)["path"] == root
     assert agent_module._resolve_list_dir_path("list_dir", {"path": ""}, task)["path"].replace("\\", "/").endswith("/agent_farm")
     assert agent_module._resolve_list_dir_path("list_dir", {"path": "."}, task)["path"].replace("\\", "/").endswith("/agent_farm")
     # Already the subdirectory: untouched.

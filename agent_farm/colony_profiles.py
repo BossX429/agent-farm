@@ -409,6 +409,8 @@ def record_colony_run(
         if not colony_type or colony_type not in COLONY_TYPES:
             return False
         elapsed = float(elapsed_seconds or 0.0)
+        if elapsed != elapsed or elapsed in (float('inf'), float('-inf')):
+            elapsed = 0.0
     except (TypeError, ValueError):
         return False
     if task_type not in TASK_TYPES:

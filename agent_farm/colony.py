@@ -3,19 +3,14 @@
 import os
 import time
 import uuid
-import json
-import httpx
-import asyncio
 from datetime import datetime
-from typing import Optional, Dict, List, Any, Tuple
-from dataclasses import dataclass, field
+from typing import Dict, List, Tuple
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from .state import (
     MODEL_TIERS,
     Bug,
     Colony,
     SharedConsciousness,
-    NanoArmor,
     colonies,
     stats,
     prompt_for_model,
@@ -121,11 +116,11 @@ def _run_bug_query(bug: Bug, full_prompt: str) -> Tuple[str, float]:
 def execute_parallel_swarm(tasks: List[Dict[str, str]], colony: Colony) -> List[Dict]:
     """Execute tasks in TRUE PARALLEL using ThreadPoolExecutor"""
     start = time.time()
-    results = []
+    results = [None] * len(tasks)
     # No tasks, or no bugs to run them: return without creating a
     # pool at all (ThreadPoolExecutor(max_workers=0) would raise).
     if not tasks or not colony.bugs:
-        return results
+        return []
     
     # Smart routing - match tasks to appropriate bugs.
     # Whether a pick was profile-driven is captured HERE, at
@@ -139,7 +134,7 @@ def execute_parallel_swarm(tasks: List[Dict[str, str]], colony: Colony) -> List[
     # trusted card, is a fallback, not evidence.
     bug_assignments = []
     used_bugs = set()
-    for task in tasks:
+    for index, task in enumerate(tasks):
         task_type = task_type_for_prompt(task.get("prompt", ""))
         profiled_bug = profile_pick(task_type, colony.bugs)
         bug = get_best_bug_for_task(task, colony)
@@ -153,12 +148,12 @@ def execute_parallel_swarm(tasks: List[Dict[str, str]], colony: Colony) -> List[
                 bug = same_role[0] if same_role else alternatives[0]
         used_bugs.add(bug.id)
         profiled = profiled_bug is not None and bug.id == profiled_bug.id
-        bug_assignments.append((bug, task, profiled))
+        bug_assignments.append((index, bug, task, profiled))
     
     # Execute in parallel (workers capped, never zero -- see guard above)
     with ThreadPoolExecutor(max_workers=max(1, min(len(colony.bugs), 8))) as executor:
         futures = {}
-        for bug, task, profiled in bug_assignments:
+        for index, bug, task, profiled in bug_assignments:
             prompt = task.get("prompt", "")
             context = task.get("context", "")
             full_prompt = f"Context: {context}\n\nTask: {prompt}" if context else prompt
@@ -166,10 +161,10 @@ def execute_parallel_swarm(tasks: List[Dict[str, str]], colony: Colony) -> List[
             # bare task prompt; give them the do-the-task instruction.
             full_prompt = prompt_for_model(bug.model, full_prompt)
             future = executor.submit(_run_bug_query, bug, full_prompt)
-            futures[future] = (bug, task, profiled, time.monotonic())
+            futures[future] = (index, bug, task, profiled, time.monotonic())
 
         for future in as_completed(futures):
-            bug, task, profiled, submitted = futures[future]
+            index, bug, task, profiled, submitted = futures[future]
             response = None
             error = None
             try:
@@ -213,7 +208,7 @@ def execute_parallel_swarm(tasks: List[Dict[str, str]], colony: Colony) -> List[
                     "elapsed_seconds": elapsed_seconds,
                     "profiled": profiled,
                 }
-                results.append(result)
+                results[index] = result
                 record_bug_run(bug.id, elapsed, True, role=bug.role, model=bug.model)
                 bug.status = "completed"
                 bug.last_task = task.get("prompt", "")[:50]
@@ -227,7 +222,7 @@ def execute_parallel_swarm(tasks: List[Dict[str, str]], colony: Colony) -> List[
                     "elapsed_seconds": elapsed_seconds,
                     "profiled": profiled,
                 }
-                results.append(result)
+                results[index] = result
                 record_bug_run(bug.id, elapsed, False, role=bug.role, model=bug.model)
             # Profiler factory Phase 2: feed the run into the bug's
             # profile card. A card counts a run as a success only

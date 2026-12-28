@@ -143,7 +143,7 @@ Hardening in place:
   was tested or is correct.
 - **Server layout**: `server.py` is now a thin entrypoint. Tools live in
   `state.py` (model tiers, colonies, stats), `ollama.py`, `colony.py`,
-  `colony_tools.py`, `swarm_tools.py`, and `chunked_tools.py`. The 25
+  `colony_tools.py`, `swarm_tools.py`, and `chunked_tools.py`. The 26
   MCP tool names are unchanged, and `server.py` re-exports them.
 
 ## Testing
@@ -172,11 +172,11 @@ planner does not stall the async event loop.
 
 | Role | Model | VRAM | Purpose |
 |------|-------|------|---------|
-| Scout | qwen3:4b | 2.5GB | Reconnaissance |
-| Worker | qwen2.5-coder:7b | 4.7GB | Task execution (code-tuned) |
-| Memory | qwen3:4b | 2.5GB | Context retention |
-| Guardian | qwen3:4b | 2.5GB | System monitoring |
-| Learner | qwen2.5-coder:7b | 4.7GB | Pattern acquisition (code-tuned) |
+| Scout | qwen3:4b, search_code | 2.5GB | Reconnaissance |
+| Worker | qwen2.5-coder:7b, search_code | 4.7GB | Task execution (code-tuned) |
+| Memory | qwen3:4b, search_code | 2.5GB | Context retention |
+| Guardian | qwen3:4b, search_code | 2.5GB | System monitoring |
+| Learner | qwen2.5-coder:7b, search_code | 4.7GB | Pattern acquisition (code-tuned) |
 | **Synthesizer** | **qwen3:30b-a3b-q3k** | **14.7GB** | **Result synthesis** |
 
 > **Prerequisite:** pull the synthesizer model before upgrading, or
@@ -186,7 +186,7 @@ planner does not stall the async event loop.
 Code review, code generation, and KMKB synthesis use the synthesizer tier,
 not a separate model.
 
-## MCP Tools (25)
+## MCP Tools (26)
 
 ### Colony Management
 - `spawn_colony` - Create bug colony (standard/fast/heavy/hybrid)
@@ -202,6 +202,7 @@ not a separate model.
 - `quick_swarm` - One-shot spawn + deploy
 
 ### Specialized Swarms
+- `review_pr` - Review a local git branch diff (no GitHub token needed)
 - `code_review_swarm` - 4-perspective code review
 - `code_gen_swarm` - Generate code + tests + docs
 - `file_swarm` - Parallel file operations
@@ -399,7 +400,7 @@ uv pip install -e .
 - Removed the derived (circular) parallel-speedup calculation; no speedup
   is reported unless it is actually measured.
 - Version aligned to 3.4.0 across pyproject, tools, and package init; the
-  MCP tool count is corrected to 25 (counted from server.py).
+  MCP tool count is 26 (counted from the registry; review_pr included).
 - Tool-call parsing now handles quoted arguments containing commas and
   JSON object arguments, without breaking the TOOL: name(args) format.
 - Dependencies in pyproject are now bounded (mcp <2, httpx <1, psutil <8);

@@ -306,18 +306,60 @@ def _call_arg_count(line, func_name):
     return None
 
 
+def _function_param_info(source, name):
+    """(required, total, has_vararg, has_kwarg, is_method) or None.
+
+    total excludes self/cls: a method call does not pass it.
+    *args/**kwargs are flags, not one parameter each (audit M8).
+    """
+    try:
+        tree = ast.parse(source)
+    except SyntaxError:
+        return None
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            if node.name != name:
+                continue
+            args = node.args
+            positional = [a.arg for a in args.posonlyargs + args.args]
+            is_method = bool(positional and positional[0] in ("self", "cls"))
+            if is_method:
+                positional = positional[1:]
+            defaults = len(args.defaults)
+            required = max(0, len(positional) - defaults)
+            required += sum(1 for d in args.kw_defaults if d is None)
+            total = len(positional) + len(args.kwonlyargs)
+            return (required, total, args.vararg is not None,
+                    args.kwarg is not None, is_method)
+    return None
+
+
 def _check_arg_count(finding, lines, file_contents):
-    """When a finding claims a call passes too many arguments,
-    count the arguments on the cited line and compare them with
-    the function's real parameter list. The function is any token
-    in the finding that is defined in a reviewed file; the cited
-    line must hold a call to it. If the call fits the signature,
-    the finding is wrong. Returns a rejection reason, or None."""
+    """Reject arg-count findings the real signature disproves.
+
+    Direction matters (audit M8): a "too few arguments" finding
+    must not be rejected as if it claimed too many, and vice
+    versa. A too-many claim is wrong only when the call fits
+    the signature (and the function takes no *args/**kwargs,
+    which accept any count). A too-few claim is wrong only
+    when the call already passes at least the required count.
+    """
     text = " ".join(
         str(finding.get(key, ""))
         for key in ("title", "body")
     )
-    if "argument" not in text.lower():
+    lowered = text.lower()
+    if "argument" not in lowered:
+        return None
+    claims_too_many = any(s in lowered for s in (
+        "too many", "more argument", "extra argument",
+        "unexpected argument", "excess argument",
+    ))
+    claims_too_few = any(s in lowered for s in (
+        "too few", "missing argument", "not enough argument",
+        "fewer argument", "required argument",
+    ))
+    if not claims_too_many and not claims_too_few:
         return None
     line_no = finding.get("line")
     if not isinstance(line_no, int) or line_no < 1 or line_no > len(lines):
@@ -328,14 +370,22 @@ def _check_arg_count(finding, lines, file_contents):
         if given is None:
             continue
         for source in file_contents.values():
-            params = _function_params(source, func_name)
-            if params is None:
+            info = _function_param_info(source, func_name)
+            if info is None:
                 continue
-            if given <= len(params):
+            required, total, has_vararg, has_kwarg, _ = info
+            if claims_too_many and not has_vararg and not has_kwarg \
+                    and given <= total:
                 return (
-                    f"{func_name} accepts {len(params)} parameters "
+                    f"{func_name} accepts {total} parameters "
                     f"and the call passes {given}: the finding "
                     f"claims too many arguments"
+                )
+            if claims_too_few and given >= required:
+                return (
+                    f"{func_name} requires {required} arguments "
+                    f"and the call passes {given}: the finding "
+                    f"claims too few arguments"
                 )
     return None
 

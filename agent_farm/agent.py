@@ -115,11 +115,18 @@ def query_ollama_structured(model: str, prompt: str, schema: dict = None) -> Dic
                 timeout=120.0
             )
             if resp.status_code == 200:
-                content = resp.json().get("message", {}).get("content", "{}")
+                payload = resp.json()
+                message = payload.get("message", {}) if isinstance(payload, dict) else {}
+                content = message.get("content", "{}") if isinstance(message, dict) else "{}"
+                if not isinstance(content, str):
+                    return {"error": "Malformed structured reply: content is not text"}
                 try:
-                    return json.loads(content)
+                    parsed = json.loads(content)
                 except json.JSONDecodeError:
                     return {"error": f"Invalid JSON: {content[:200]}"}
+                if not isinstance(parsed, dict):
+                    return {"error": "Malformed structured reply: not an object"}
+                return parsed
             return {"error": f"HTTP {resp.status_code}"}
     except Exception as e:
         return {"error": str(e)}
@@ -129,6 +136,7 @@ def query_ollama_structured(model: str, prompt: str, schema: dict = None) -> Dic
 
 def build_structured_prompt(role: str, task: str, context: str = "") -> str:
     """Build prompt optimized for structured JSON output"""
+    workdir = os.getcwd().replace(chr(92), "/")
     tools = get_tools_for_role(role)
     tools_list = ", ".join(tools)
     
@@ -140,7 +148,7 @@ def build_structured_prompt(role: str, task: str, context: str = "") -> str:
         elif t == "process_list":
             tool_info.append("process_list (arg: cpu or memory) - list top processes")
         elif t == "disk_usage":
-            tool_info.append("disk_usage (arg: path like /) - check disk space. Write the path with forward slashes, e.g. C:/Users/kyleh/agent-farm - never backslashes")
+            tool_info.append(f"disk_usage (arg: path like /) - check disk space. Write the path with forward slashes, e.g. {workdir} - never backslashes")
         elif t == "check_service":
             tool_info.append("check_service (arg: service name) - check if service running")
         elif t == "exec_cmd":
@@ -150,7 +158,7 @@ def build_structured_prompt(role: str, task: str, context: str = "") -> str:
         elif t == "read_file":
             tool_info.append("read_file (arg: file path) - read file contents")
         elif t == "list_dir":
-            tool_info.append("list_dir (arg: directory path) - list the files in a directory. USE WHEN you need to discover what files exist. DO NOT USE to search inside files - use search_code for that. Write the path with forward slashes, e.g. C:/Users/kyleh/agent-farm - never backslashes")
+            tool_info.append(f"list_dir (arg: directory path) - list the files in a directory. USE WHEN you need to discover what files exist. DO NOT USE to search inside files - use search_code for that. Write the path with forward slashes, e.g. {workdir} - never backslashes")
         elif t == "write_file":
             tool_info.append("write_file (arg: path) - write to file (content separate)")
         elif t == "http_get":
@@ -187,10 +195,10 @@ COMMON PATTERNS:
 - Read file -> read_file with path
 - List folder -> list_dir with path
 
-PATHS: Always write Windows paths with forward slashes, e.g. C:/Users/kyleh/agent-farm - never backslashes, never a trailing slash. Backslashes break JSON and produce paths Windows rejects.
+PATHS: Always write Windows paths with forward slashes, e.g. {workdir} - never backslashes, never a trailing slash. Backslashes break JSON and produce paths Windows rejects.
 
 EXAMPLES:
-- TASK: "List the Python files in the agent_farm folder" -> list_dir with C:/Users/kyleh/agent-farm/agent_farm (list_dir first - search_code searches INSIDE files, it cannot list them)
+- TASK: "List the Python files in the agent_farm folder" -> list_dir with {workdir}/agent_farm (list_dir first - search_code searches INSIDE files, it cannot list them)
 - TASK: "Where is the synthesizer model named?" -> search_code with pattern synthesizer (the text is known, so search inside files)
 - TASK: "List the colony types agent-farm supports" -> search_code with pattern COLONY_TYPES (the types are defined in code, not in a folder - search for the constant name in capitals, then read the file it is in)
 - If a tool returns no results or an error, do NOT answer "no results found". Try a different tool or different arguments first - the tool, the pattern, or the path may be wrong, not the answer.
@@ -564,6 +572,15 @@ def _resolve_list_dir_path(tool_name: str, kwargs: Dict, task: str) -> Dict:
     if subdir is None:
         return kwargs
     raw_path = kwargs.get("path", "") or ""
+    # If the task itself asks for the root / working directory,
+    # an explicit root path is correct and must not be
+    # rewritten to a subdirectory it merely mentions (audit L1).
+    task_lower = task.lower()
+    if any(s in task_lower for s in (
+        "root directory", "working directory", "top level",
+        "top-level", "repo root", "project root",
+    )):
+        return kwargs
     try:
         canon = _canonical_path(raw_path) if raw_path else _canonical_path(os.getcwd())
     except Exception:
@@ -649,7 +666,7 @@ def parse_structured_response(response: Dict, role: str) -> tuple:
         (None, answer_str) for answers
         (None, None) for parse failures
     """
-    if "error" in response:
+    if not isinstance(response, dict) or "error" in response:
         return None, None
     
     valid_tools = set(TOOL_REGISTRY.keys())
@@ -658,10 +675,13 @@ def parse_structured_response(response: Dict, role: str) -> tuple:
     # Handle action-based schema (continuation prompts)
     if response.get("action") == "answer":
         answer = response.get("answer", "")
-        return None, answer if answer else None
+        return None, answer if isinstance(answer, str) and answer else None
     
     # Handle tool call
-    tool_name = response.get("tool", response.get("tool_name", "")).lower().strip()
+    raw_tool = response.get("tool", response.get("tool_name", ""))
+    if not isinstance(raw_tool, str):
+        return None, None
+    tool_name = raw_tool.lower().strip()
     
     if not tool_name or tool_name not in valid_tools:
         return None, None
@@ -726,7 +746,7 @@ def parse_tool_call_regex(response: str) -> tuple:
                 param = param_map.get(tool)
                 kwargs = {param: arg} if param and arg else {}
                 return tool, kwargs
-    except:
+    except Exception:
         pass
     
     # FORMAT 1: TOOL: name\nARGS: value
@@ -976,7 +996,7 @@ def run_tool_agent(role: str, model: str, task: str, context: str = "", deep: bo
                         return {
                             "answer": answer,
                             "tool_calls": tool_history,
-                            "iterations": iteration + 1,
+                            "iterations": min(iteration + 1, MAX_TOOL_ITERATIONS),
                             "status": "completed",
                             "mode": "structured+forced"
                         }
@@ -1044,7 +1064,7 @@ def run_tool_agent(role: str, model: str, task: str, context: str = "", deep: bo
             return {
                 "answer": answer,
                 "tool_calls": tool_history,
-                "iterations": iteration + 1,
+                "iterations": min(iteration + 1, MAX_TOOL_ITERATIONS),
                 "status": "completed",
                 "mode": "regex+forced"
             }
@@ -1105,23 +1125,23 @@ def run_tool_swarm(tasks: List[Dict], bugs: List, deep: bool = False, colony_typ
     """
     from concurrent.futures import ThreadPoolExecutor, as_completed
 
-    results = []
+    results = [None] * len(tasks or [])
 
     # Direct-execute write tasks first; they need no LLM round-trip.
     # write_file is only permitted for the worker role, so use that role
     # for the permission check regardless of which bug was assigned.
     direct_tasks = []
     bug_tasks = []
-    for task in tasks or []:
+    for index, task in enumerate(tasks or []):
         if isinstance(task, dict) and task.get("path") and "content" in task:
-            direct_tasks.append(task)
+            direct_tasks.append((index, task))
         else:
-            bug_tasks.append(task)
-    for task in direct_tasks:
+            bug_tasks.append((index, task))
+    for index, task in direct_tasks:
         result = execute_tool(
             "write_file", "worker", path=task["path"], content=task["content"]
         )
-        results.append({
+        results[index] = {
             "bug_id": "direct-execute",
             "role": "worker",
             "model": "none",
@@ -1138,7 +1158,7 @@ def run_tool_swarm(tasks: List[Dict], bugs: List, deep: bool = False, colony_typ
             # No bug ran this task and no profile was consulted,
             # so the pick was not profile-driven.
             "profiled": False,
-        })
+        }
 
     if not bug_tasks:
         # Nothing left for bugs to do (e.g. all tasks were direct writes).
@@ -1148,8 +1168,8 @@ def run_tool_swarm(tasks: List[Dict], bugs: List, deep: bool = False, colony_typ
     if not bugs:
         # No bugs to run tasks on: fail the tasks instead of crashing
         # on an empty bug list or creating a zero-worker pool.
-        for task in bug_tasks:
-            results.append({
+        for index, task in bug_tasks:
+            results[index] = {
                 "bug_id": None,
                 "role": None,
                 "task": task.get("prompt", "")[:50] if isinstance(task, dict) else "",
@@ -1157,7 +1177,7 @@ def run_tool_swarm(tasks: List[Dict], bugs: List, deep: bool = False, colony_typ
                 "status": "failed",
                 # No bug existed to pick, so nothing was profiled.
                 "profiled": False,
-            })
+            }
         return results
 
     # Smart routing - match tasks to appropriate bugs.
@@ -1172,7 +1192,7 @@ def run_tool_swarm(tasks: List[Dict], bugs: List, deep: bool = False, colony_typ
     # trusted card, is a fallback, not evidence.
     bug_assignments = []
     used_bugs = set()
-    for task in bug_tasks:
+    for index, task in bug_tasks:
         task_type = task_type_for_prompt(task.get("prompt", ""))
         profiled_bug = profile_pick(task_type, bugs)
         bug = get_best_bug_for_task(task, bugs)
@@ -1183,7 +1203,7 @@ def run_tool_swarm(tasks: List[Dict], bugs: List, deep: bool = False, colony_typ
                 bug = same_role[0] if same_role else alternatives[0]
         used_bugs.add(bug.id)
         profiled = profiled_bug is not None and bug.id == profiled_bug.id
-        bug_assignments.append((bug, task, profiled))
+        bug_assignments.append((index, bug, task, profiled))
     
     with ThreadPoolExecutor(max_workers=max(1, min(len(bugs), 8))) as executor:
         futures = {
@@ -1193,12 +1213,12 @@ def run_tool_swarm(tasks: List[Dict], bugs: List, deep: bool = False, colony_typ
                 task.get("prompt", ""),
                 task.get("context", ""),
                 deep=deep
-            ): (bug, task, profiled, time.monotonic())
-            for bug, task, profiled in bug_assignments
+            ): (index, bug, task, profiled, time.monotonic())
+            for index, bug, task, profiled in bug_assignments
         }
 
         for future in as_completed(futures):
-            bug, task, profiled, started = futures[future]
+            index, bug, task, profiled, started = futures[future]
             # Profiler factory: tool-swarm work is real work, so it
             # feeds the bug's profile card too. The elapsed time
             # covers the whole agent run (model calls plus tool
@@ -1241,7 +1261,7 @@ def run_tool_swarm(tasks: List[Dict], bugs: List, deep: bool = False, colony_typ
                     if colony_type
                     else False
                 )
-                results.append({
+                results[index] = {
                     "bug_id": bug.id,
                     "role": bug.role,
                     "model": bug.model,
@@ -1255,7 +1275,7 @@ def run_tool_swarm(tasks: List[Dict], bugs: List, deep: bool = False, colony_typ
                     "profile_saved": saved,
                     "colony_profile_saved": colony_saved,
                     "profiled": profiled,
-                })
+                }
             except Exception as e:
                 elapsed = time.monotonic() - started
                 task_type = task_type_for_prompt(task.get("prompt", ""))
@@ -1274,7 +1294,7 @@ def run_tool_swarm(tasks: List[Dict], bugs: List, deep: bool = False, colony_typ
                     if colony_type
                     else False
                 )
-                results.append({
+                results[index] = {
                     "bug_id": bug.id,
                     "role": bug.role,
                     "error": str(e),
@@ -1283,6 +1303,6 @@ def run_tool_swarm(tasks: List[Dict], bugs: List, deep: bool = False, colony_typ
                     "profile_saved": saved,
                     "colony_profile_saved": colony_saved,
                     "profiled": profiled,
-                })
+                }
 
     return results

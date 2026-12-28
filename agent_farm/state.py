@@ -5,14 +5,9 @@ tool module can import it without creating a cycle.
 """
 
 import os
-import uuid
-import json
-import httpx
-import asyncio
 from datetime import datetime
-from typing import Optional, Dict, List, Any
+from typing import Dict, List
 from dataclasses import dataclass, field
-from concurrent.futures import ThreadPoolExecutor, as_completed
 
 OLLAMA_URL = "http://localhost:11434"
 
@@ -78,7 +73,7 @@ def prompt_for_model(model: str, prompt: str) -> str:
     return prompt
 
 # Grounding instruction to prevent hallucination
-GROUNDING = "/nothink You are a specialized AI bug. Answer ONLY from given context. If unsure, say 'UNCERTAIN'. Be concise."
+GROUNDING = "/no_think You are a specialized AI bug. Answer ONLY from given context. If unsure, say 'UNCERTAIN'. Be concise."
 
 
 @dataclass
