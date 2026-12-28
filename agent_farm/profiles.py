@@ -37,6 +37,7 @@ import json
 import os
 import socket
 import tempfile
+import re
 import threading
 import time
 from datetime import datetime, timezone
@@ -59,22 +60,27 @@ TASK_TYPES = PROBE_TASK_TYPES + ["general"]
 # and by profile recording (task_type_for_prompt). A prompt must land
 # in the same bucket in both places, or real-run statistics mix with
 # the wrong task type. Each task type names the role that does it.
+# Order is specificity, not declaration convenience: check/list
+# phrases must win over the broad write keywords ("check the API
+# health" is a check, not a write), and matching is whole-word
+# so "capital"/"rapid" do not match "api" (audit M5).
 TASK_TYPE_KEYWORDS = {
-    "write": (
-        ["write", "create file", "save to", "output to", "append to",
-         "http", "api", "fetch", "request", "post to", "get from"],
-        "worker",
-    ),
-    "analyze": (["analyze code", "review code", "code quality"], "learner"),
-    "search": (
-        ["kmkb", "knowledge", "search knowledge", "ask knowledge", "search"],
-        "memory",
-    ),
+    "list": (["check if", "read file", "list", "find", "explore", "scan"], "scout"),
     "check": (
-        ["monitor", "health check", "system status", "check service", "check"],
+        ["health check", "system status", "check service", "monitor",
+         "health", "status", "check"],
         "guardian",
     ),
-    "list": (["list", "find", "explore", "scan", "read file", "check if"], "scout"),
+    "analyze": (["analyze code", "review code", "code quality", "analyze"], "learner"),
+    "search": (
+        ["search knowledge", "ask knowledge", "kmkb", "knowledge", "search"],
+        "memory",
+    ),
+    "write": (
+        ["create file", "save to", "output to", "append to", "post to",
+         "get from", "write", "http", "api", "fetch", "request"],
+        "worker",
+    ),
 }
 TASK_TYPE_ROLES = {
     task_type: role for task_type, (_, role) in TASK_TYPE_KEYWORDS.items()
@@ -231,7 +237,14 @@ def _is_int(value: Any) -> bool:
 
 
 def _is_number(value: Any) -> bool:
-    return isinstance(value, (int, float)) and not isinstance(value, bool)
+    # Finite only: Infinity/NaN in a card poisons every average
+    # and writes invalid JSON back out (audit).
+    return (
+        isinstance(value, (int, float))
+        and not isinstance(value, bool)
+        and value == value
+        and value not in (float("inf"), float("-inf"))
+    )
 
 
 def _normalize_card(card: Any, role: str, model: str) -> Optional[Dict[str, Any]]:
@@ -270,7 +283,10 @@ def _normalize_card(card: Any, role: str, model: str) -> Optional[Dict[str, Any]
     per_type = card.get("per_task_type")
     if not isinstance(per_type, dict):
         per_type = {}
-        card["per_task_type"] = per_type
+    # Drop unknown task types: an extra entry crashed refresh
+    # when it lacked the expected fields (audit).
+    per_type = {k: v for k, v in per_type.items() if k in TASK_TYPES}
+    card["per_task_type"] = per_type
     for task_type in TASK_TYPES:
         entry = per_type.get(task_type)
         if not isinstance(entry, dict):
@@ -329,7 +345,7 @@ def _load_card(role: str, model: str) -> Dict[str, Any]:
         try:
             with open(path, "r", encoding="utf-8") as f:
                 card = json.load(f)
-        except (json.JSONDecodeError, OSError):
+        except (json.JSONDecodeError, UnicodeDecodeError, OSError):
             return create_profile(role, model)
         normalized = _normalize_card(card, role, model)
         return normalized if normalized is not None else create_profile(role, model)
@@ -338,7 +354,7 @@ def _load_card(role: str, model: str) -> Dict[str, Any]:
         try:
             with open(legacy, "r", encoding="utf-8") as f:
                 card = json.load(f)
-        except (json.JSONDecodeError, OSError):
+        except (json.JSONDecodeError, UnicodeDecodeError, OSError):
             return create_profile(role, model)
         normalized = _normalize_card(card, role, model)
         if normalized is not None:
@@ -472,7 +488,7 @@ def prune_stale_profiles() -> List[str]:
         try:
             with open(path, "r", encoding="utf-8") as f:
                 card = json.load(f)
-        except (json.JSONDecodeError, OSError):
+        except (json.JSONDecodeError, UnicodeDecodeError, OSError):
             continue
         if not isinstance(card, dict):
             continue
@@ -526,7 +542,7 @@ def list_profiles() -> List[Dict[str, Any]]:
             try:
                 with open(path, "r", encoding="utf-8") as f:
                     card = json.load(f)
-            except (json.JSONDecodeError, OSError):
+            except (json.JSONDecodeError, UnicodeDecodeError, OSError):
                 continue
             if not isinstance(card, dict):
                 continue
@@ -620,7 +636,10 @@ def task_type_for_prompt(prompt: str) -> str:
     """
     text = (prompt or "").lower()
     for task_type, (keywords, _role) in TASK_TYPE_KEYWORDS.items():
-        if any(kw in text for kw in keywords):
+        if any(
+            re.search(r"\b" + re.escape(kw) + r"\b", text)
+            for kw in keywords
+        ):
             return task_type
     return "general"
 
@@ -721,6 +740,8 @@ def record_profile_run(
         if not role or not model:
             return False
         elapsed = float(elapsed_seconds or 0.0)
+        if elapsed != elapsed or elapsed in (float('inf'), float('-inf')):
+            elapsed = 0.0
     except (TypeError, ValueError):
         return False
     if task_type not in TASK_TYPES:

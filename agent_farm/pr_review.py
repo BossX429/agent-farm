@@ -455,7 +455,8 @@ def _validate_git_ref(repo_path: str, ref: str) -> Optional[str]:
         return f"ref {ref!r} is not a valid git ref."
     try:
         proc = subprocess.run(
-            [GIT_EXE, "-C", repo_path, "rev-parse", "--verify", "--quiet", ref],
+            [GIT_EXE, "-c", "core.fsmonitor=", "-c", "core.hooksPath=/dev/null",
+             "-C", repo_path, "rev-parse", "--verify", "--quiet", ref],
             capture_output=True,
             text=True,
             timeout=30,
@@ -490,7 +491,12 @@ def review_branch(
             return {"files": [], "findings": [], "error": error}
     try:
         proc = subprocess.run(
-            [GIT_EXE, "-C", repo_path, "diff", f"{base}...{head}"],
+            # A hostile repo config/attributes must not turn a
+            # review into command execution: no external diff
+            # driver, no textconv filters, no fsmonitor/hooks.
+            [GIT_EXE, "-c", "core.fsmonitor=", "-c", "core.hooksPath=/dev/null",
+             "-c", "diff.external=", "-C", repo_path, "diff",
+             "--no-ext-diff", "--no-textconv", f"{base}...{head}"],
             capture_output=True,
             text=True,
             timeout=60,
@@ -510,7 +516,9 @@ def review_branch(
     contents: Dict[str, str] = {}
     for entry in files:
         show = subprocess.run(
-            [GIT_EXE, "-C", repo_path, "show", f"{head}:{entry['path']}"],
+            [GIT_EXE, "-c", "core.fsmonitor=", "-c", "core.hooksPath=/dev/null",
+             "-C", repo_path, "show", "--no-ext-diff", "--no-textconv",
+             f"{head}:{entry['path']}"],
             capture_output=True,
             text=True,
             timeout=30,

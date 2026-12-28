@@ -1,29 +1,24 @@
 """MCP tools that run swarms: code, file, exec, api, kmkb, and others."""
 
 import os
-import uuid
 import json
 import httpx
 import asyncio
 from datetime import datetime
-from typing import Optional, Dict, List, Any
-from dataclasses import dataclass, field
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from typing import List, Optional
 from . import probes
 from .mcp_app import mcp
 from .metrics import track_tool_run
-from .state import MODEL_TIERS, OLLAMA_URL, colonies, stats
+from .state import MODEL_TIERS, stats
 from .colony import (
     _unique_id,
     create_bug,
     spawn_colony_internal,
-    execute_parallel_swarm,
-    entangle_colony,
 )
 from .colony_profiles import prune_stale_colony_profiles, resolve_colony_type
 from .colony_tools import _probe_summary_for
 from .profiles import prune_stale_profiles
-from .ollama import query_ollama, sync_query_ollama, sync_query_raw, synthesize_swarm_results
+from .ollama import query_ollama, sync_query_raw, synthesize_swarm_results
 from .action_log import log_action, redact_url
 from .reliability import (
     EXEC_TASK_TIMEOUT_SECONDS,
@@ -371,6 +366,12 @@ async def file_swarm(operations: str) -> dict:
                 log_action("file_blocked", "blocked", f"file_swarm blocked {action}: {raw_path}")
                 return {"action": action, "path": raw_path, "error": "Dangerous path blocked"}
         elif action in ("write", "append", "delete"):
+            # Append/delete used to skip the read-deny check, so a
+            # denied file inside a write dir could be appended to
+            # or deleted (audit). Both guards apply.
+            if raw_path and not is_swarm_read_allowed(raw_path):
+                log_action("file_blocked", "blocked", f"file_swarm blocked {action}: {raw_path}")
+                return {"action": action, "path": raw_path, "error": "Dangerous path blocked"}
             if raw_path and not is_write_path_allowed(raw_path):
                 log_action("file_blocked", "blocked", f"file_swarm blocked {action}: {raw_path}")
                 return {"action": action, "path": raw_path,
@@ -389,6 +390,10 @@ async def file_swarm(operations: str) -> dict:
                     return {"action": action, "path": raw_path, "error": result["error"]}
                 return {"action": action, "path": raw_path, "bytes": result["bytes_written"], "status": "success"}
             elif action == "append":
+                from .tools import MAX_WRITE_SIZE
+                if len(content) > MAX_WRITE_SIZE:
+                    return {"action": action, "path": raw_path,
+                            "error": "Content too large"}
                 path = _canonical_path(raw_path)
                 # Explicit UTF-8, matching tool_write_file: without
                 # this, Windows appends in cp1252.
@@ -658,7 +663,7 @@ async def kmkb_swarm(queries: str, synthesize: bool = True) -> dict:
                 )
                 if resp.status_code == 200:
                     return {"query": query, "result": resp.json(), "status": "success"}
-        except:
+        except Exception:
             pass
         
         # Fallback: use Ollama with the query directly
@@ -935,9 +940,9 @@ async def recon_swarm(target_path: str, deep: bool = False, synthesize: bool = T
     
     tasks = [
         {"prompt": f"List the contents of {target_path} using list_dir. Report what type of project this is."},
-        {"prompt": f"Use exec_cmd to run 'du -sh {target_path}/*' and report the sizes of each item."},
-        {"prompt": f"Use exec_cmd to run 'find {target_path} -maxdepth 2 -name \"*.py\" -o -name \"*.toml\" -o -name \"*.json\" | head -20' and list what config/code files exist."},
-        {"prompt": f"Use exec_cmd to run 'cat {target_path}/README.md 2>/dev/null || cat {target_path}/README 2>/dev/null || echo No README found' and summarize."},
+        {"prompt": f"Use list_dir on {target_path}, then disk_usage on {target_path}, and report what is there and how much space it uses."},
+        {"prompt": f"Use list_dir on {target_path} and its main subdirectories, and list what config/code files exist (look for .py, .toml, and .json files)."},
+        {"prompt": f"Use read_file on {target_path}/README.md; if that errors, try {target_path}/README; if neither exists, report that there is no README. Summarize what you read."},
     ]
     
     results = await asyncio.to_thread(run_tool_swarm, tasks, bugs, deep)
@@ -1053,31 +1058,31 @@ async def deep_analysis_swarm(target_path: str, analysis_type: str = "full", syn
     
     if analysis_type == "redundant":
         tasks = [
-            {"prompt": f"Find all __pycache__ directories under {target_path} and calculate total size. Use: exec_cmd(find {target_path} -name '__pycache__' -type d -exec du -sh {{}} \\;)"},
-            {"prompt": f"Find all .venv or venv directories under {target_path} and report their sizes. Use exec_cmd with find and du."},
-            {"prompt": f"Find duplicate or redundant files. Check for: .pyc files, .log files over 1MB, temp files. Use exec_cmd with find."},
-            {"prompt": f"Look for old/stale files not accessed in 30+ days under {target_path}. Use: exec_cmd(find {target_path} -atime +30 -type f | head -20)"},
+            {"prompt": f"Find all __pycache__ directories under {target_path} and calculate total size. Use list_dir, search_code, and disk_usage."},
+            {"prompt": f"Find all .venv or venv directories under {target_path} and report their sizes. Use list_dir, search_code, and disk_usage."},
+            {"prompt": f"Find duplicate or redundant files. Check for: .pyc files, .log files over 1MB, temp files. Use list_dir and search_code."},
+            {"prompt": f"Look for old/stale files not accessed in 30+ days under {target_path}. Use list_dir, search_code, and disk_usage."},
         ]
     elif analysis_type == "sizes":
         tasks = [
-            {"prompt": f"Get disk usage breakdown for {target_path}. Use: exec_cmd(du -sh {target_path}/*) to show each subdirectory size."},
-            {"prompt": f"Find the 10 largest files under {target_path}. Use: exec_cmd(find {target_path} -type f -exec du -h {{}} + | sort -rh | head -10)"},
-            {"prompt": f"Find all files over 10MB under {target_path}. Use: exec_cmd(find {target_path} -size +10M -type f -exec ls -lh {{}} \\;)"},
-            {"prompt": f"Count total files and directories under {target_path}. Use exec_cmd with find and wc -l."},
+            {"prompt": f"Get disk usage breakdown for {target_path}. Use list_dir, search_code, and disk_usage."},
+            {"prompt": f"Find the 10 largest files under {target_path}. Use list_dir, search_code, and disk_usage."},
+            {"prompt": f"Find all files over 10MB under {target_path}. Use list_dir, search_code, and disk_usage."},
+            {"prompt": f"Count total files and directories under {target_path}. Use list_dir and count what it returns."},
         ]
     elif analysis_type == "cleanup":
         tasks = [
-            {"prompt": f"Find all .log files under {target_path} and report sizes. Use: exec_cmd(find {target_path} -name '*.log' -exec du -sh {{}} \\;)"},
-            {"prompt": f"Find cache directories (.cache, __pycache__, node_modules/.cache). Use exec_cmd with find."},
-            {"prompt": f"Check for backup files (*~, *.bak, *.swp). Use: exec_cmd(find {target_path} -name '*~' -o -name '*.bak' -o -name '*.swp')"},
-            {"prompt": f"Find empty directories that could be removed. Use: exec_cmd(find {target_path} -type d -empty)"},
+            {"prompt": f"Find all .log files under {target_path} and report sizes. Use list_dir, search_code, and disk_usage."},
+            {"prompt": f"Find cache directories (.cache, __pycache__, node_modules/.cache). Use list_dir and search_code."},
+            {"prompt": f"Check for backup files (*~, *.bak, *.swp). Use list_dir, search_code, and disk_usage."},
+            {"prompt": f"Find empty directories that could be removed. Use list_dir, search_code, and disk_usage."},
         ]
     else:  # full
         tasks = [
-            {"prompt": f"Get complete disk usage breakdown for {target_path}. Use: exec_cmd(du -sh {target_path}/*) and summarize what's using space."},
-            {"prompt": f"Find all __pycache__ and .pyc files. Calculate total size. Use exec_cmd with find and du."},
-            {"prompt": f"Find all log files over 1MB. Use: exec_cmd(find {target_path} -name '*.log' -size +1M -exec ls -lh {{}} \\;)"},
-            {"prompt": f"Identify potential cleanup targets: old venvs, caches, temp files. Use exec_cmd to find and size them."},
+            {"prompt": f"Get complete disk usage breakdown for {target_path}. Use list_dir, search_code, and disk_usage."},
+            {"prompt": f"Find all __pycache__ and .pyc files. Calculate total size. Use list_dir, search_code, and disk_usage."},
+            {"prompt": f"Find all log files over 1MB. Use list_dir, search_code, and disk_usage."},
+            {"prompt": f"Identify potential cleanup targets: old venvs, caches, temp files. Use list_dir, search_code, and disk_usage."},
         ]
     
     results = await asyncio.to_thread(run_tool_swarm, tasks, bugs, True)

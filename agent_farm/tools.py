@@ -225,13 +225,42 @@ def is_path_safe(path: str) -> bool:
     return not _is_denied(_canonical_path(path))
 
 
+MAX_WRITE_SIZE = 5_000_000
+_WRITE_DENY_EXTS = frozenset({
+    ".exe", ".bat", ".cmd", ".ps1", ".com", ".scr", ".msi",
+    ".dll", ".so", ".dylib",
+})
+
+
 def is_write_path_allowed(path: str) -> bool:
-    """True iff the canonical path is inside an ALLOWED_WRITE_DIRS entry."""
+    """True iff writing `path` is allowed.
+
+    Inside an ALLOWED_WRITE_DIRS entry, and not a credential
+    file, not inside a .git directory (hooks are code git runs),
+    not a Windows executable, and not an existing hardlinked
+    file (a hardlink inside /tmp can point at a file outside
+    the allowlist; writing through it would write there).
+    """
     canonical = _canonical_path(path)
-    return any(
+    if not any(
         canonical == os.path.realpath(d) or _is_within(canonical, os.path.realpath(d))
         for d in ALLOWED_WRITE_DIRS
-    )
+    ):
+        return False
+    parts = [p for p in canonical.replace("\\", "/").split("/") if p]
+    if ".git" in parts:
+        return False
+    base = parts[-1].lower() if parts else ""
+    if base in _DENY_BASENAMES or base.startswith(".env."):
+        return False
+    if os.path.splitext(base)[1] in _WRITE_DENY_EXTS:
+        return False
+    try:
+        if os.path.exists(canonical) and os.stat(canonical).st_nlink > 1:
+            return False
+    except OSError:
+        return False
+    return True
 
 
 # Directories file_swarm and code_review_swarm must never read from, even
@@ -300,6 +329,15 @@ def _windows_deny_roots() -> list:
 # roots. One list, one check, so a normal tool can no longer read
 # what a swarm tool refuses. Entries are canonicalised once here;
 # the check folds case again at call time (see _is_denied).
+_DENY_COMPONENTS = frozenset({
+    ".ssh", ".aws", ".gnupg", ".azure", ".kube", ".docker",
+    ".config", ".mozilla",
+})
+_DENY_BASENAMES = frozenset({
+    ".env", ".git-credentials", ".npmrc", ".pypirc", ".netrc",
+    "id_rsa", "id_ed25519", "id_ecdsa", "id_dsa",
+})
+
 READ_DENY_ROOTS = [
     os.path.realpath(p)
     for p in (
@@ -329,6 +367,18 @@ def _is_denied(canonical: str) -> bool:
     containing root but outside the temp dir is still denied.
     """
     folded = os.path.normcase(canonical)
+    # Credential files/dirs anywhere, not just under this user's
+    # home (audit: ~/.env, project .env, ~/.git-credentials,
+    # ~/.npmrc, another user's .ssh, /var/log/auth.log,
+    # /dev/urandom all read-allowed).
+    parts = [p for p in folded.replace("\\", "/").split("/") if p]
+    if any(p in _DENY_COMPONENTS for p in parts):
+        return True
+    base = parts[-1] if parts else ""
+    if base in _DENY_BASENAMES or base.startswith(".env."):
+        return True
+    if folded.startswith(("/var/log/", "/dev/")) or folded in ("/var/log", "/dev"):
+        return True
     temp = _dedicated_temp_root()
     temp_folded = os.path.normcase(temp) if temp is not None else None
     for root in READ_DENY_ROOTS:
@@ -406,11 +456,25 @@ def _blocked_pattern_matches(cmd_lower: str, pattern: str) -> bool:
         start = i + 1
 
 
+# Commands whose arguments are plain text/data: "echo sudo",
+# "grep -r shutdown", "cat reboot.log" are not running sudo or
+# shutting anything down (audit blocklist false positives).
+# Pipe-to-shell and substitution patterns still apply to them.
+_TEXT_COMMANDS = frozenset({"echo", "printf", "grep", "cat", "ls", "head", "tail", "wc"})
+_ALWAYS_BLOCKED = ("| sh", "| bash", "| zsh", "| dash", "$(", "`", "${")
+
+
 def is_command_safe(cmd: str) -> bool:
     """Check if command is safe to execute (blocklist only -- see note above)."""
     # Collapse runs of whitespace so "rm  -rf" cannot evade "rm -rf".
     cmd_lower = re.sub(r"\s+", " ", cmd.lower())
+    first = cmd_lower.strip().split(" ", 1)[0].rsplit("/", 1)[-1]
+    text_command = first in _TEXT_COMMANDS and not any(
+        ch in cmd_lower for ch in ";|&\n\r"
+    )
     for blocked in BLOCKED_COMMANDS:
+        if text_command and blocked.strip() not in _ALWAYS_BLOCKED:
+            continue
         if _blocked_pattern_matches(cmd_lower, blocked):
             return False
     return True
@@ -423,6 +487,25 @@ def is_command_safe(cmd: str) -> bool:
 _SHELL_METACHARS = set(";|&$`><\n\r")
 
 
+def _split_command(cmd: str) -> List[str]:
+    """Split a command line without eating Windows backslashes.
+
+    POSIX shlex treats backslash as an escape, so
+    C:\\Users\\kyleh\\file became C:Userskylehfile (audit L7).
+    On Windows, split with posix=False and strip one pair of
+    surrounding quotes per token.
+    """
+    if os.name == "nt":
+        parts = shlex.split(cmd, posix=False)
+        cleaned = []
+        for part in parts:
+            if len(part) >= 2 and part[0] == part[-1] and part[0] in ("'", '"'):
+                part = part[1:-1]
+            cleaned.append(part)
+        return cleaned
+    return shlex.split(cmd)
+
+
 def _is_simple_command(cmd: str) -> bool:
     """True iff `cmd` is a single argv-style command with no shell syntax."""
     if not cmd or not cmd.strip():
@@ -430,7 +513,7 @@ def _is_simple_command(cmd: str) -> bool:
     if any(ch in _SHELL_METACHARS for ch in cmd):
         return False
     try:
-        parts = shlex.split(cmd)
+        parts = _split_command(cmd)
     except ValueError:
         return False
     return bool(parts)
@@ -513,7 +596,7 @@ def _parse_safe_pipeline(cmd: str) -> Optional[List[List[str]]]:
         if not raw.strip():
             return None
         try:
-            parts = shlex.split(raw)
+            parts = _split_command(raw)
         except ValueError:
             return None
         if not parts:
@@ -566,10 +649,21 @@ def _run_pipeline(stages: List[List[str]]) -> Dict:
                 except Exception:
                     pass
             return {"error": f"Command timed out ({EXEC_TIMEOUT}s)"}
+        # Pipeline status is the first failing stage, not just
+        # the last (audit L6: false|true reported 0), and every
+        # stage is waited on so none is left a zombie.
+        codes = []
+        for proc in procs:
+            try:
+                codes.append(proc.wait(timeout=5))
+            except Exception:
+                codes.append(proc.returncode)
+        returncode = next((c for c in codes if c), 0)
         return {
             "stdout": (stdout or "")[:MAX_OUTPUT],
             "stderr": (stderr or "")[:1000],
-            "returncode": procs[-1].returncode,
+            "returncode": returncode,
+            "stage_returncodes": codes,
         }
     except Exception as e:
         for proc in procs:
@@ -682,7 +776,10 @@ def _validate_url(url: str) -> Optional[Dict]:
     if (host in ("localhost",) or host.endswith((".localhost", ".local", ".internal"))) \
             and not private_allowed:
         return None
-    port = parsed.port
+    try:
+        port = parsed.port
+    except ValueError:
+        return None
     if port is None:
         port = 443 if parsed.scheme == "https" else 80
     # IP literals must be checked directly, not via DNS (a mocked or
@@ -832,7 +929,7 @@ def _fetch_pinned(method: str, validated: Dict, body: str = "",
         conn.request(method, path, body=body.encode("utf-8") if body else None,
                      headers=dict(headers or {}))
         resp = conn.getresponse()
-        raw = resp.read()
+        raw = resp.read(MAX_OUTPUT * 4 + 1)
         try:
             charset = resp.headers.get_content_charset() or "utf-8"  # type: ignore[attr-defined]
         except Exception:
@@ -928,6 +1025,9 @@ def tool_write_file(path: str, content: str) -> Dict:
     if not is_write_path_allowed(path):
         log_action("file_blocked", "blocked", f"blocked write outside allowlist: {path}")
         return {"error": f"Write only allowed in: {ALLOWED_WRITE_DIRS}"}
+    if len(content) > MAX_WRITE_SIZE:
+        return {"error": f"Content too large: {len(content)} chars, "
+                          f"maximum is {MAX_WRITE_SIZE}"}
     try:
         # Explicit UTF-8 (see tool_read_file): without this, Windows
         # writes text in cp1252, so smart quotes/dashes in model
@@ -1007,7 +1107,7 @@ def tool_search_code(pattern: str, path: str = ".", file_pattern: str = "*.py") 
                 continue
             try:
                 with open(file_path, "r", encoding="utf-8", errors="replace") as f:
-                    lines = f.readlines()
+                    lines = f.read(MAX_FILE_SIZE).splitlines()
             except (OSError, UnicodeError):
                 continue
             files_searched += 1
@@ -1092,7 +1192,7 @@ def tool_exec_cmd(cmd: str) -> Dict:
     try:
         if _is_simple_command(cmd):
             result = subprocess.run(
-                _resolve_git(shlex.split(cmd)), shell=False, capture_output=True,
+                _resolve_git(_split_command(cmd)), shell=False, capture_output=True,
                 text=True, timeout=EXEC_TIMEOUT
             )
             return {
@@ -1111,6 +1211,7 @@ def tool_exec_cmd(cmd: str) -> Dict:
                 "stdout": result["stdout"],
                 "stderr": result["stderr"],
                 "returncode": result["returncode"],
+                "stage_returncodes": result.get("stage_returncodes", []),
             }
         binary = (cmd.strip().split() or [""])[0][:80]
         log_action("exec_blocked", "blocked", f"blocked complex command binary: {binary}")
@@ -1173,7 +1274,7 @@ def tool_process_list(sort_by: str = "cpu") -> Dict:
         for p in psutil.process_iter(['pid', 'name', 'cpu_percent', 'memory_percent']):
             try:
                 procs.append(p.info)
-            except:
+            except Exception:
                 pass
         
         key = 'cpu_percent' if sort_by == 'cpu' else 'memory_percent'
@@ -1225,7 +1326,7 @@ def tool_kmkb_search(query: str) -> Dict:
             )
             if resp.status_code == 200:
                 return {"query": query, "results": resp.json()}
-    except:
+    except Exception:
         pass
     return {"error": "KMKB not available", "query": query}
 
@@ -1240,7 +1341,7 @@ def tool_kmkb_ask(question: str) -> Dict:
             )
             if resp.status_code == 200:
                 return {"question": question, "answer": resp.json()}
-    except:
+    except Exception:
         pass
     return {"error": "KMKB not available", "question": question}
 

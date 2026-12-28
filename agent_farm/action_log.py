@@ -45,7 +45,9 @@ _GENESIS_HASH = "0" * 64
 
 _SENSITIVE_QUERY_KEYS = (
     "password", "passwd", "token", "secret", "api_key", "apikey",
-    "auth", "authorization", "session", "cookie",
+    "auth", "authorization", "session", "cookie", "sig",
+    "signature", "x-amz-signature", "x-amz-credential",
+    "x-goog-signature", "key",
 )
 
 
@@ -89,8 +91,24 @@ def redact_url(url):
             else:
                 pairs.append((key, value))
         query = urlencode(pairs)
-    # Rebuild without username/password.
-    return urlunparse((parsed.scheme, parsed.hostname or "", parsed.path,
+    # Redact token-like path segments (signed URLs carry the
+    # token in the path, not the query).
+    import re as _re
+    segments = []
+    for seg in parsed.path.split("/"):
+        if len(seg) >= 32 and _re.fullmatch(r"[A-Za-z0-9_\-.~%+/=]+", seg):
+            segments.append("<redacted>")
+        else:
+            segments.append(seg)
+    path = "/".join(segments)
+    # Rebuild without username/password, keeping the port.
+    host = parsed.hostname or ""
+    try:
+        if parsed.port:
+            host = f"{host}:{parsed.port}"
+    except ValueError:
+        pass
+    return urlunparse((parsed.scheme, host, path,
                        parsed.params, query, ""))
 
 
@@ -102,15 +120,24 @@ def _record_hash(record):
 
 
 def _prev_hash(path):
+    """Hash of the last record, read from the file tail only.
+
+    Reading the whole log on every append made logging O(n^2)
+    (audit L5). The last record is at most a few hundred bytes
+    (detail is capped), so a 64KB tail window always holds it.
+    """
     try:
         with open(path, "rb") as f:
-            last = None
-            for line in f:
-                if line.strip():
-                    last = line
-            if last is None:
+            f.seek(0, os.SEEK_END)
+            size = f.tell()
+            if size == 0:
                 return _GENESIS_HASH
-            return json.loads(last.decode("utf-8")).get("hash", _GENESIS_HASH)
+            f.seek(max(0, size - 65536))
+            tail = f.read().decode("utf-8", errors="replace")
+            lines = [ln for ln in tail.splitlines() if ln.strip()]
+            if not lines:
+                return _GENESIS_HASH
+            return json.loads(lines[-1]).get("hash", _GENESIS_HASH)
     except FileNotFoundError:
         return _GENESIS_HASH
     except Exception:
@@ -141,6 +168,17 @@ def log_action(action, outcome, detail=""):
         try:
             with open(path, "a", encoding="utf-8") as f:
                 f.write(line)
+            # Head sidecar: last hash + record count, so tail
+            # truncation is detectable (the chain alone cannot
+            # tell a shortened log from a complete one).
+            count = 1
+            try:
+                with open(path + ".head", "r", encoding="utf-8") as hf:
+                    count = int(json.load(hf).get("count", 0)) + 1
+            except Exception:
+                pass
+            with open(path + ".head", "w", encoding="utf-8") as hf:
+                json.dump({"hash": record["hash"], "count": count}, hf)
         except Exception:
             return False
     return True
@@ -163,6 +201,18 @@ def verify_action_log(path):
             lines = [ln for ln in f if ln.strip()]
     except FileNotFoundError:
         return True, []
+    # Tail truncation: if a head sidecar exists, the log must
+    # end at the recorded hash with the recorded count.
+    try:
+        with open(path + ".head", "r", encoding="utf-8") as hf:
+            head = json.load(hf)
+        last_hash = json.loads(lines[-1]).get("hash") if lines else None
+        if head.get("count") != len(lines) or head.get("hash") != last_hash:
+            bad.append(len(lines) + 1)
+    except FileNotFoundError:
+        pass
+    except Exception:
+        bad.append(len(lines) + 1)
     for idx, line in enumerate(lines, start=1):
         try:
             record = json.loads(line)

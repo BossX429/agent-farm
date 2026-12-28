@@ -87,6 +87,29 @@ def _has_word(text: str, word: str) -> bool:
     return re.search(r"\b" + re.escape(word) + r"\b", text or "", re.IGNORECASE) is not None
 
 
+_NEGATORS = ("not", "no", "never", "isn't", "isnt", "aren't", "wasn't",
+             "doesn't", "doesnt", "don't", "dont", "cannot", "can't")
+
+
+def _only_negated(text, words):
+    """True when every occurrence of words is negated nearby.
+
+    "not up, down, not running" used to pass the check probe
+    because "up"/"running" appeared (audit: probe checkers
+    accept negated answers). An occurrence counts as negated
+    when a negator appears within the three words before it.
+    """
+    lowered = (text or "").lower()
+    found = False
+    for word in words:
+        for match in re.finditer(r"\b" + re.escape(word) + r"\b", lowered):
+            found = True
+            before = lowered[:match.start()].split()[-3:]
+            if not any(w.strip(".,;:") in _NEGATORS for w in before):
+                return False
+    return found
+
+
 def check_correctness(task_type: str, response: Any) -> Any:
     """Check one probe response against the job's known answer.
 
@@ -119,7 +142,9 @@ def check_correctness(task_type: str, response: Any) -> Any:
         # a crash, a failure, an error), or "the answer is zero"
         # would pass without identifying the problem.
         lowered = response.lower()
-        if "division" in lowered or "empty" in lowered:
+        if ("division" in lowered or "empty" in lowered) and not _only_negated(
+            response, ["division", "empty"]
+        ):
             return True
         if "zero" in lowered:
             return any(
@@ -131,11 +156,19 @@ def check_correctness(task_type: str, response: Any) -> Any:
         # and "the third colony" is the same answer in words;
         # "A" and "B" do not contain either. The count (6) is not
         # required: a bare "C" is still correct.
+        if _only_negated(response, ["c", "third"]):
+            return False
         return _has_word(response, "c") or "third" in response.lower()
     if task_type == "check":
         # The ollama service is up. "running" and "online" are
         # the same answer in different words.
         lowered = response.lower()
+        if _has_word(response, "down") and _only_negated(
+            response, ["up", "running", "online"]
+        ):
+            return False
+        if _only_negated(response, ["up", "running", "online"]):
+            return False
         return (
             _has_word(response, "up")
             or "running" in lowered
@@ -144,6 +177,8 @@ def check_correctness(task_type: str, response: Any) -> Any:
     if task_type == "list":
         # The Python files are main.py and helper.py.
         lowered = response.lower()
+        if _only_negated(response, ["main.py", "helper.py"]):
+            return False
         return "main.py" in lowered and "helper.py" in lowered
     return None
 

@@ -1,4 +1,4 @@
-"""Smoke test: the MCP server still exposes exactly the same 25 tools.
+"""Smoke test: the MCP server still exposes exactly the same 26 tools.
 
 This guards a split/refactor of server.py: tool names must not change,
 and every tool must still be importable from agent_farm.server (the
@@ -8,6 +8,7 @@ public entrypoint) as well as from its new home module.
 import agent_farm.server as server
 
 EXPECTED_TOOLS = [
+    "review_pr",
     "spawn_colony",
     "deploy_swarm",
     "quick_swarm",
@@ -36,10 +37,19 @@ EXPECTED_TOOLS = [
 ]
 
 
-def test_server_exposes_25_tools():
+def test_server_exposes_26_tools():
+    # Registry-driven: compare against the tools actually
+    # registered on the MCP app, not just this list's length
+    # (the old assertion could not catch drift).
+    import asyncio
+
+    from agent_farm.mcp_app import mcp
+
+    registered = {tool.name for tool in asyncio.run(mcp.list_tools())}
+    assert registered == set(EXPECTED_TOOLS)
+    assert len(registered) == 26
     for name in EXPECTED_TOOLS:
         assert callable(getattr(server, name)), name
-    assert len(EXPECTED_TOOLS) == 25
 
 
 def test_colony_tools_work_without_ollama():

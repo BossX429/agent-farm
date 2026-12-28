@@ -1,18 +1,12 @@
 """MCP tools for chunked writes, code generation, and analysis."""
 
 import os
-import uuid
-import json
-import httpx
 import asyncio
 from datetime import datetime
-from typing import Optional, Dict, List, Any
-from dataclasses import dataclass, field
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from typing import Dict, List
 from .mcp_app import mcp
-from .state import MODEL_TIERS, colonies, stats, prompt_for_model
-from .colony import spawn_colony_internal
-from .ollama import query_ollama, sync_query_ollama, sync_query_raw, synthesize_swarm_results
+from .state import MODEL_TIERS, prompt_for_model
+from .ollama import query_ollama, synthesize_swarm_results
 from .action_log import log_action
 from .reliability import (
     MODEL_TASK_TIMEOUT_SECONDS,
