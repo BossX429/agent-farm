@@ -84,6 +84,20 @@ def test_validate_task_items_rejects_non_string_fields():
         [{"prompt": "x", "context": "y"}], "tasks") is None
 
 
+def test_validate_task_items_rejects_empty_task_objects():
+    # Sourcery PR #35: [{}] passed validation and burned a model
+    # call on an empty prompt.
+    assert "tasks[0]" in validate_task_items([{}], "tasks")
+    assert validate_task_items([{"prompt": ""}], "tasks") is not None
+    assert validate_task_items([{"prompt": "   "}], "tasks") is not None
+    assert validate_task_items([{"path": "/tmp/x"}], "tasks") is not None
+    assert validate_task_items([{"content": "hi"}], "tasks") is not None
+    # A complete path+content pair is a real direct-write task.
+    assert validate_task_items(
+        [{"path": "/tmp/x", "content": "hi"}], "tasks") is None
+    assert validate_task_items([{"prompt": "ok"}], "tasks") is None
+
+
 def test_validate_parallel_payload_rejects_oversize():
     assert validate_parallel_payload("x" * 100_001, "tasks") is not None
     assert validate_parallel_payload("x" * 100_000, "tasks") is None

@@ -131,6 +131,20 @@ def validate_task_items(
                     f"{name}[{index}].{field_name} must be a string, "
                     f"got {type(item[field_name]).__name__}"
                 )
+        # An empty object (or a blank prompt) is not a task: the
+        # swarm would burn a model call on an empty prompt and
+        # return a meaningless result (Sourcery PR #35 review).
+        # A complete path+content pair is a real task without a
+        # prompt: tool_swarm direct-writes those.
+        has_prompt = bool(item.get("prompt", "").strip())
+        has_write_pair = bool(
+            item.get("path", "").strip() and item.get("content", "")
+        )
+        if not has_prompt and not has_write_pair:
+            return (
+                f"{name}[{index}] must have a non-empty 'prompt' "
+                f"or a 'path' and 'content' pair"
+            )
     return None
 
 
