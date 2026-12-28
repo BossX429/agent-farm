@@ -429,6 +429,25 @@ def test_quick_swarm_object_tasks_returns_validation_error(monkeypatch):
     assert "error" in result
 
 
+def test_invalid_quick_and_tool_swarm_leave_no_orphan_colony(monkeypatch):
+    # Audit M6/M7: a non-object task crashed quick_swarm/tool_swarm
+    # after spawning, and an empty list orphaned a colony in
+    # quick_swarm. Invalid input must return an error and leave
+    # the colony registry exactly as it was.
+    import agent_farm.server as server
+    from agent_farm.state import colonies
+
+    monkeypatch.setattr(colony_module, "sync_query_ollama", _fake_ok)
+    before = set(colonies)
+    for payload in ('["hello"]', "[]", '[{"prompt": 42}]'):
+        result = asyncio.run(server.quick_swarm(payload, run_probes=False))
+        assert "error" in result, payload
+        assert set(colonies) == before, payload
+    result = asyncio.run(server.tool_swarm('["hello"]', run_probes=False))
+    assert "error" in result
+    assert set(colonies) == before
+
+
 def test_stale_lock_is_recovered(monkeypatch, tmp_path):
     # A lock file older than 30 seconds is treated as stale (its
     # process died) and removed, so recording proceeds.

@@ -25,7 +25,7 @@ from .colony import (
     entangle_colony,
 )
 from .ollama import query_ollama, sync_query_ollama, sync_query_raw, synthesize_swarm_results
-from .reliability import validate_parallel_items, validate_parallel_payload
+from .reliability import validate_parallel_payload, validate_task_items
 
 
 # ============ MCP TOOLS ============
@@ -183,7 +183,7 @@ async def deploy_swarm(colony_id: str, tasks: str) -> dict:
         # Single task as string
         task_list = [{"prompt": tasks}]
 
-    items_error = validate_parallel_items(task_list, "tasks")
+    items_error = validate_task_items(task_list, "tasks")
     if items_error:
         return {"error": items_error}
 
@@ -223,6 +223,14 @@ async def quick_swarm(tasks: str, colony_type: str = "auto", run_probes: bool = 
         task_list = json.loads(tasks)
     except (json.JSONDecodeError, TypeError):
         task_list = [{"prompt": tasks}]
+    # Validate before resolving or spawning: an invalid task list
+    # used to spawn a colony first and leave it orphaned in the
+    # registry when validation (or a crash on a non-object task)
+    # rejected the call (audit M7, mirroring tool_swarm).
+    items_error = validate_task_items(task_list, "tasks")
+    if items_error:
+        return {"error": items_error}
+
     colony_type, colony_type_profiled = resolve_colony_type(
         colony_type, task_list, "fast"
     )
@@ -231,10 +239,6 @@ async def quick_swarm(tasks: str, colony_type: str = "auto", run_probes: bool = 
     # can never accumulate. The prune never raises.
     prune_stale_profiles()
     prune_stale_colony_profiles()
-
-    items_error = validate_parallel_items(task_list, "tasks")
-    if items_error:
-        return {"error": items_error}
 
     probe_summary = None
     if run_probes:

@@ -97,6 +97,43 @@ def validate_parallel_items(
     return None
 
 
+# Task fields the swarm paths read as strings. A non-string value
+# (a number, a nested object) crashes downstream code that calls
+# .lower() / len() / slicing on it, so it is rejected up front.
+_TASK_STRING_FIELDS = ("prompt", "context", "content", "path")
+
+
+def validate_task_items(
+    items: Any, name: str = "tasks"
+) -> Optional[str]:
+    """Validate a parsed task list. Return an error string or None.
+
+    Shape checks (list, non-empty, size cap) come from
+    validate_parallel_items. On top of that, every element must be
+    an object: a list like ["hello"] used to pass validation and
+    then crash with AttributeError when the swarm called
+    task.get("prompt") -- after a colony had already been spawned,
+    leaving it orphaned in the registry (audit M6/M7). The string
+    fields the swarm reads must be strings when present.
+    """
+    items_error = validate_parallel_items(items, name)
+    if items_error:
+        return items_error
+    for index, item in enumerate(items):
+        if not isinstance(item, dict):
+            return (
+                f"{name}[{index}] must be an object with a string "
+                f"'prompt', got {type(item).__name__}"
+            )
+        for field_name in _TASK_STRING_FIELDS:
+            if field_name in item and not isinstance(item[field_name], str):
+                return (
+                    f"{name}[{index}].{field_name} must be a string, "
+                    f"got {type(item[field_name]).__name__}"
+                )
+    return None
+
+
 def run_parallel(
     callables: List[Callable[[], Any]],
     max_workers: int,

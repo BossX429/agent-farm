@@ -32,6 +32,7 @@ from agent_farm.reliability import (
     run_parallel,
     validate_parallel_items,
     validate_parallel_payload,
+    validate_task_items,
     validate_python_code,
 )
 from agent_farm.server import (
@@ -59,6 +60,28 @@ def test_validate_parallel_items_rejects_empty_and_non_list():
 def test_validate_parallel_items_rejects_too_many_and_accepts_limit():
     assert validate_parallel_items([1] * 33, "tasks") is not None
     assert validate_parallel_items([1] * 32, "tasks") is None
+
+
+def test_validate_task_items_rejects_non_object_elements():
+    # Audit M6: ["hello"] used to pass shape validation and crash
+    # the swarm on task.get("prompt").
+    assert "tasks[0]" in validate_task_items(["hello"], "tasks")
+    assert "tasks[1]" in validate_task_items(
+        [{"prompt": "ok"}, "hello"], "tasks")
+    assert validate_task_items([42], "tasks") is not None
+    assert validate_task_items([None], "tasks") is not None
+    assert validate_task_items([{"prompt": "ok"}], "tasks") is None
+    assert validate_task_items([], "tasks") is not None
+    assert validate_task_items({"prompt": "x"}, "tasks") is not None
+
+
+def test_validate_task_items_rejects_non_string_fields():
+    assert "tasks[0].prompt" in validate_task_items(
+        [{"prompt": 42}], "tasks")
+    assert "tasks[0].content" in validate_task_items(
+        [{"prompt": "x", "content": 42, "path": "/tmp/x"}], "tasks")
+    assert validate_task_items(
+        [{"prompt": "x", "context": "y"}], "tasks") is None
 
 
 def test_validate_parallel_payload_rejects_oversize():
